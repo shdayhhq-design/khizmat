@@ -19,6 +19,7 @@ const GOAL_POP = 40;
 const RAID_FIRST = 40;
 const RAID_EVERY = 30;
 const TOWER_RANGE = 3.5;
+const CLINIC_COVER = 12;
 const SAVE_KEY = 'khizmat_save_v2';
 const SIDE_NAMES = ['باکوور', 'ڕۆژهەڵات', 'باشوور', 'ڕۆژاوا'];
 
@@ -35,6 +36,8 @@ let gameOver = false;
 let wave = 0;
 let raidIn = RAID_FIRST;
 let soldierCap = 0;
+let schools = 0;
+let clinics = 0;
 let paused = false;
 let speedMul = 1;
 let tickAcc = 0;
@@ -51,6 +54,8 @@ const BUILDINGS = {
   farm: { icon: '🌾', name: 'کێڵگە', cost: { wood: 20, gold: 10 }, color: '#c0a030', producer: true },
   teahouse: { icon: '☕', name: 'چایخانە', cost: { wood: 25, stone: 10, gold: 20 }, color: '#a1665a' },
   garden: { icon: '🌷', name: 'باخچە', cost: { wood: 10, stone: 5, gold: 15 }, color: '#66bb6a' },
+  school: { icon: '📚', name: 'قوتابخانە', cost: { wood: 30, stone: 20, gold: 30 }, color: '#7e57c2' },
+  clinic: { icon: '🏥', name: 'نەخۆشخانە', cost: { wood: 30, stone: 25, gold: 40 }, color: '#e57373' },
   barracks: { icon: '🏯', name: 'بارەگا', cost: { wood: 30, stone: 20, gold: 30 }, color: '#5c6bc0', hp: 20 },
   tower: { icon: '🗼', name: 'تاوەر', cost: { wood: 20, stone: 25, gold: 20 }, color: '#8d8d8d', hp: 20 }
 };
@@ -297,6 +302,8 @@ function tick() {
   let houses = 0;
   let teas = 0;
   let gardens = 0;
+  let schoolCount = 0;
+  let clinicCount = 0;
 
   availWorkers = Math.max(0, pop - soldiers.length);
   let workers = availWorkers;
@@ -316,6 +323,14 @@ function tick() {
       }
       if (t.type === 'garden') {
         gardens++;
+        continue;
+      }
+      if (t.type === 'school') {
+        schoolCount++;
+        continue;
+      }
+      if (t.type === 'clinic') {
+        clinicCount++;
         continue;
       }
       if (t.type === 'barracks') {
@@ -357,6 +372,8 @@ function tick() {
     }
   }
 
+  schools = schoolCount;
+  clinics = clinicCount;
   jobsUsed = availWorkers - workers;
   cap = 4 + houses * 4;
   soldierCap = barracks.length * 5;
@@ -376,10 +393,15 @@ function tick() {
     starving = true;
   }
 
-  happy = 45 + Math.min(teas, 3) * 15 + Math.min(gardens, 3) * 10 - (starving ? 30 : 0);
+  happy = 45 +
+    Math.min(teas, 3) * 15 +
+    Math.min(gardens, 3) * 10 +
+    Math.min(clinics, 2) * 8 +
+    Math.min(schools, 2) * 6 -
+    (starving ? 30 : 0);
   happy = Math.max(0, Math.min(100, happy));
 
-  res.gold += pop * 0.5 * (happy / 100);
+  res.gold += pop * 0.5 * (happy / 100) * (1 + 0.25 * Math.min(schools, 2));
 
   if (starving) {
     if (pop > 1 && Math.random() < 0.5) {
@@ -390,6 +412,12 @@ function tick() {
     pop++;
   } else if (pop > cap) {
     pop = cap;
+  }
+
+  if (pop >= 8 && pop > clinics * CLINIC_COVER && Math.random() < 0.04) {
+    const loss = Math.max(1, Math.floor(pop * 0.1));
+    pop = Math.max(1, pop - loss);
+    showMsg('🤒 نەخۆشی بڵاو بووەوە و ' + loss + ' کەس مردن! نەخۆشخانە دروست بکە');
   }
 
   while (soldiers.length > pop) {
@@ -810,6 +838,7 @@ function updateHud() {
     '<span>🛠 ' + jobsUsed + '/' + availWorkers + '</span>' +
     '<span>😊 ' + Math.floor(happy) + '%</span>' +
     '<span>💂 ' + soldiers.length + '/' + soldierCap + '</span>' +
+    '<span>📚 ' + schools + ' 🏥 ' + clinics * CLINIC_COVER + '</span>' +
     '<span>⚔️ ' + (raidIn * TICK_MS / 1000) + 'چ</span>';
 }
 
