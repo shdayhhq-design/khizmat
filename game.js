@@ -14,18 +14,18 @@ const btnNew = document.getElementById('btnNew');
 const btnRes = document.getElementById('btnRes');
 const btnRaid = document.getElementById('btnRaid');
 
-const COLS = 32;
-const ROWS = 32;
+const COLS = 96;
+const ROWS = 96;
 const TILE = 32;
 const WORLD_W = COLS * TILE;
 const WORLD_H = ROWS * TILE;
-const CASTLE = { r: 16, c: 16 };
+const CASTLE = { r: ROWS / 2, c: COLS / 2 };
 const TICK_MS = 3000;
 const PER_MIN = 60000 / TICK_MS;
 const GOAL_POP = 40;
 const GOAL_WAVE = 12;
 const CLINIC_COVER = 12;
-const SAVE_KEY = 'khizmat_save_v3';
+const SAVE_KEY = 'khizmat_save_v4';
 const SIDE_NAMES = ['باکوور', 'ڕۆژهەڵات', 'باشوور', 'ڕۆژاوا'];
 
 const CFG = {
@@ -51,7 +51,7 @@ const CFG = {
   castleDmg: 3,
   castleRange: 3.5,
   buildingHp: 14,
-  enemySpeed: 1.0,
+  enemySpeed: 1.4,
   enemyHitBuilding: 1,
   enemyHitSoldier: 2,
   killReward: 3,
@@ -67,7 +67,7 @@ const CFG = {
 const DIFFS = [
   { name: 'ئاسان', first: 70, every: 40, count: 0.7, hp: 0.8 },
   { name: 'ناوەند', first: 60, every: 35, count: 1, hp: 1 },
-  { name: 'قورس', first: 55, every: 32, count: 1.05, hp: 1 }
+  { name: 'قورس', first: 55, every: 32, count: 1.1, hp: 1.03 }
 ];
 
 const RES_ICON = { wood: '🌲', stone: '⛰', food: '🌾', gold: '💰' };
@@ -93,7 +93,6 @@ let playTime = 0;
 let paused = false;
 let speedMul = 1;
 let tickAcc = 0;
-let animTime = 0;
 const stats = { wood: 0, stone: 0, food: 0, gold: 0 };
 const cam = { x: 0, y: 0 };
 
@@ -119,6 +118,25 @@ let msgTimer = null;
 
 const tiles = [];
 
+function inBounds(r, c) {
+  return r >= 0 && c >= 0 && r < ROWS && c < COLS;
+}
+
+function dist(x1, y1, x2, y2) {
+  return Math.sqrt((x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2));
+}
+
+function clampCam() {
+  cam.x = Math.max(0, Math.min(WORLD_W - canvas.width, cam.x));
+  cam.y = Math.max(0, Math.min(WORLD_H - canvas.height, cam.y));
+}
+
+function centerCamera() {
+  cam.x = (CASTLE.c + 0.5) * TILE - canvas.width / 2;
+  cam.y = (CASTLE.r + 0.5) * TILE - canvas.height / 2;
+  clampCam();
+}
+
 function hash(r, c, k) {
   let h = Math.imul(r + 11, 374761393) ^ Math.imul(c + 17, 668265263) ^ Math.imul(k + 5, 1274126177);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -129,7 +147,7 @@ function hash(r, c, k) {
 function makeNoise(cells) {
   const n = cells + 2;
   const lat = [];
-  for (let i = 0; i < n * n; i++) lat.push(Math.random());
+  for (let i = 0; i < n * n; i++) lat.push(rand());
   return function (x, y) {
     const fx = x * cells;
     const fy = y * cells;
@@ -152,14 +170,20 @@ function fbm(n, x, y) {
 }
 
 function generateMap() {
+  const SC = COLS / 32;
+  const sc = function (n) {
+    return Math.round(n * SC);
+  };
   let ok = false;
   for (let attempt = 0; attempt < 10 && !ok; attempt++) {
-    const nh = [makeNoise(3), makeNoise(6), makeNoise(12)];
-    const nf = [makeNoise(4), makeNoise(8), makeNoise(16)];
-    const nr = [makeNoise(5), makeNoise(10), makeNoise(20)];
-    const nv = makeNoise(10);
-    const side = Math.random() < 0.5 ? -1 : 1;
-    const phase = Math.random() * 6.28;
+    const nh = [makeNoise(sc(3)), makeNoise(sc(6)), makeNoise(sc(12))];
+    const nf = [makeNoise(sc(4)), makeNoise(sc(8)), makeNoise(sc(16))];
+    const nr = [makeNoise(sc(5)), makeNoise(sc(10)), makeNoise(sc(20))];
+    const nv = makeNoise(sc(10));
+    const side = rand() < 0.5 ? -1 : 1;
+    const side2 = rand() < 0.5 ? -1 : 1;
+    const phase = rand() * 6.28;
+    const phase2 = rand() * 6.28;
     let water = 0;
     let trees = 0;
     let rocks = 0;
@@ -173,10 +197,16 @@ function generateMap() {
         const h = fbm(nh, x, y) + Math.max(0, 1 - d / 10) * 0.6;
         const rx = CASTLE.c + side * 10 + 3 * Math.sin(r * 0.28 + phase);
         const rw = 0.8 + 0.5 * Math.sin(r * 0.5 + phase * 2);
-        const river = Math.abs(c + 0.5 - rx) < rw;
-        const isWater = h < 0.33 || river;
+        const river1 = Math.abs(c + 0.5 - rx) < rw;
+        let river2 = false;
+        if (COLS > 40) {
+          const ry = CASTLE.r + side2 * 14 + 3 * Math.sin(c * 0.25 + phase2);
+          const rw2 = 0.8 + 0.5 * Math.sin(c * 0.45 + phase2 * 2);
+          river2 = Math.abs(r + 0.5 - ry) < rw2;
+        }
+        const river = river1 || river2;
         const t = { kind: 'grass', type: null, active: false, hp: 0, maxHp: 0, cd: 0, g: 'grass', v: nv(x, y) };
-        if (isWater) {
+        if (h < 0.33 || river) {
           t.kind = 'water';
           t.v = Math.min(1, Math.max(0, (0.33 - h) * 6 + (river ? 0.3 : 0)));
           water++;
@@ -218,10 +248,10 @@ function generateMap() {
         const y = r / ROWS;
         const f = fbm(nf, x, y);
         const k = fbm(nr, x, y);
-        if (k > 0.66 && Math.random() < 0.55) {
+        if (k > 0.66 && rand() < 0.55) {
           t.kind = 'rock';
           rocks++;
-        } else if (f > 0.58 ? Math.random() < 0.72 : Math.random() < 0.03) {
+        } else if (f > 0.58 ? rand() < 0.72 : rand() < 0.03) {
           t.kind = 'tree';
           trees++;
         }
@@ -242,13 +272,15 @@ function generateMap() {
 
   addBlob('tree', 6.5, 2.8, 0.8);
   addBlob('rock', 7.5, 2.3, 0.9);
+  addBlob('tree', 13, 3.5, 0.75);
+  addBlob('rock', 14, 2.8, 0.85);
 }
 
 function addBlob(kind, distance, radius, prob) {
   let best = null;
   let bestWater = 1e9;
   for (let i = 0; i < 16; i++) {
-    const a = Math.random() * Math.PI * 2;
+    const a = rand() * Math.PI * 2;
     const cr = CASTLE.r + Math.sin(a) * distance;
     const cc = CASTLE.c + Math.cos(a) * distance;
     let w = 0;
@@ -267,7 +299,7 @@ function addBlob(kind, distance, radius, prob) {
       if (!inBounds(r, c)) continue;
       const d = Math.sqrt((r - best.r) * (r - best.r) + (c - best.c) * (c - best.c));
       const t = tiles[r][c];
-      if (d <= radius && t.kind === 'grass' && t.g !== 'dirt' && Math.random() < prob) {
+      if (d <= radius && t.kind === 'grass' && t.g !== 'dirt' && rand() < prob) {
         t.kind = kind;
         t.g = 'grass';
       }
@@ -275,24 +307,163 @@ function addBlob(kind, distance, radius, prob) {
   }
 }
 
-generateMap();
+let rngState = 1;
+let mapSeed = 0;
 
-function clampCam() {
-  cam.x = Math.max(0, Math.min(WORLD_W - canvas.width, cam.x));
-  cam.y = Math.max(0, Math.min(WORLD_H - canvas.height, cam.y));
+function setSeed(s) {
+  rngState = s >>> 0;
 }
 
-function centerCamera() {
-  cam.x = (CASTLE.c + 0.5) * TILE - canvas.width / 2;
-  cam.y = (CASTLE.r + 0.5) * TILE - canvas.height / 2;
+function rand() {
+  rngState = (rngState + 0x6D2B79F5) | 0;
+  let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+const structs = [];
+let structsDirty = true;
+
+function rebuildStructs() {
+  structs.length = 0;
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = tiles[r][c];
+      if (t.kind === 'building' || t.kind === 'castle') structs.push({ r: r, c: c, t: t });
+    }
+  }
+  structsDirty = false;
+}
+
+function newMap() {
+  mapSeed = Math.floor(Math.random() * 2147483646) + 1;
+  setSeed(mapSeed);
+  generateMap();
+  structsDirty = true;
+}
+
+function packTiles() {
+  let kinds = '';
+  const builds = [];
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = tiles[r][c];
+      if (t.kind === 'water') kinds += 'w';
+      else if (t.kind === 'tree') kinds += 't';
+      else if (t.kind === 'rock') kinds += 'r';
+      else if (t.kind === 'castle') kinds += 'c';
+      else if (t.kind === 'building') {
+        kinds += 'b';
+        builds.push({ r: r, c: c, type: t.type, hp: t.hp, maxHp: t.maxHp, cd: t.cd, active: t.active });
+      } else kinds += 'g';
+    }
+  }
+  return { kinds: kinds, builds: builds, castleHp: tiles[CASTLE.r][CASTLE.c].hp };
+}
+
+function unpackTiles(seed, packed) {
+  mapSeed = seed;
+  setSeed(seed);
+  generateMap();
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const ch = packed.kinds.charAt(r * COLS + c);
+      const t = tiles[r][c];
+      if (ch === 'g' && (t.kind === 'tree' || t.kind === 'rock')) t.kind = 'grass';
+    }
+  }
+  packed.builds.forEach(function (b) {
+    const t = tiles[b.r][b.c];
+    t.kind = 'building';
+    t.type = b.type;
+    t.hp = b.hp;
+    t.maxHp = b.maxHp;
+    t.cd = b.cd;
+    t.active = b.active;
+  });
+  tiles[CASTLE.r][CASTLE.c].hp = packed.castleHp;
+  structsDirty = true;
+}
+
+const MINI = 112;
+const MINI_X = 6;
+const MINI_Y = 6;
+const miniCanvas = document.createElement('canvas');
+miniCanvas.width = COLS;
+miniCanvas.height = ROWS;
+const miniCtx = miniCanvas.getContext('2d');
+const miniImg = miniCtx.createImageData(COLS, ROWS);
+let miniTimer = 1;
+const MINI_COL = {
+  water: [47, 111, 181],
+  grass: [96, 150, 60],
+  sand: [222, 204, 150],
+  dirt: [140, 108, 72],
+  tree: [28, 90, 36],
+  rock: [140, 150, 156],
+  building: [255, 214, 64],
+  castle: [255, 255, 255]
+};
+
+function renderMini() {
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = tiles[r][c];
+      const key = t.kind === 'grass' ? t.g : t.kind;
+      const col = MINI_COL[key] || MINI_COL.grass;
+      const i = (r * COLS + c) * 4;
+      miniImg.data[i] = col[0];
+      miniImg.data[i + 1] = col[1];
+      miniImg.data[i + 2] = col[2];
+      miniImg.data[i + 3] = 255;
+    }
+  }
+  miniCtx.putImageData(miniImg, 0, 0);
+}
+
+function drawMinimap() {
+  ctx.imageSmoothingEnabled = false;
+  ctx.globalAlpha = 0.92;
+  ctx.drawImage(miniCanvas, MINI_X, MINI_Y, MINI, MINI);
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(MINI_X - 1, MINI_Y - 1, MINI + 2, MINI + 2);
+  ctx.strokeStyle = '#ffeb3b';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(
+    MINI_X + cam.x / WORLD_W * MINI,
+    MINI_Y + cam.y / WORLD_H * MINI,
+    canvas.width / WORLD_W * MINI,
+    canvas.height / WORLD_H * MINI
+  );
+  ctx.fillStyle = '#ff1744';
+  for (let i = 0; i < enemies.length; i++) {
+    ctx.fillRect(MINI_X + enemies[i].x / COLS * MINI - 1.5, MINI_Y + enemies[i].y / ROWS * MINI - 1.5, 3, 3);
+  }
+}
+
+function inMinimap(cx, cy) {
+  return cx >= MINI_X - 4 && cx <= MINI_X + MINI + 4 && cy >= MINI_Y - 4 && cy <= MINI_Y + MINI + 4;
+}
+
+function jumpMinimap(cx, cy) {
+  cam.x = (cx - MINI_X) / MINI * WORLD_W - canvas.width / 2;
+  cam.y = (cy - MINI_Y) / MINI * WORLD_H - canvas.height / 2;
   clampCam();
 }
 
 function saveGame() {
   if (gameOver) return;
   try {
+    const packed = packTiles();
     const data = {
-      v: 3,
+      v: 4,
+      size: COLS,
+      seed: mapSeed,
+      kinds: packed.kinds,
+      builds: packed.builds,
+      castleHp: packed.castleHp,
       res: res,
       pop: pop,
       happy: happy,
@@ -302,7 +473,6 @@ function saveGame() {
       raidIn: raidIn,
       diff: diff,
       playTime: playTime,
-      tiles: tiles,
       soldiers: soldiers,
       enemies: enemies
     };
@@ -316,9 +486,11 @@ function loadGame() {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return false;
     const data = JSON.parse(raw);
-    if (!data || data.v !== 3 || data.tiles.length !== ROWS || data.tiles[0].length !== COLS) {
+    if (!data || data.v !== 4 || data.size !== COLS || typeof data.kinds !== 'string') {
       return false;
     }
+
+    unpackTiles(data.seed, { kinds: data.kinds, builds: data.builds, castleHp: data.castleHp });
 
     Object.assign(res, data.res);
     pop = data.pop;
@@ -329,12 +501,6 @@ function loadGame() {
     raidIn = data.raidIn;
     diff = data.diff !== undefined ? data.diff : 1;
     playTime = data.playTime !== undefined ? data.playTime : 0;
-
-    for (let r = 0; r < ROWS; r++) {
-      for (let c = 0; c < COLS; c++) {
-        Object.assign(tiles[r][c], data.tiles[r][c]);
-      }
-    }
 
     soldiers.length = 0;
     data.soldiers.forEach(function (s) {
@@ -348,14 +514,6 @@ function loadGame() {
   } catch (err) {
     return false;
   }
-}
-
-function inBounds(r, c) {
-  return r >= 0 && c >= 0 && r < ROWS && c < COLS;
-}
-
-function dist(x1, y1, x2, y2) {
-  return Math.sqrt((x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2));
 }
 
 function countNear(r, c, kind, rad) {
@@ -715,15 +873,13 @@ function tick() {
 function nearestTarget(x, y) {
   let best = null;
   let bd = 1e9;
-  for (let r = 0; r < ROWS; r++) {
-    for (let c = 0; c < COLS; c++) {
-      const t = tiles[r][c];
-      if (t.kind !== 'building' && t.kind !== 'castle') continue;
-      const d = dist(x, y, c + 0.5, r + 0.5);
-      if (d < bd) {
-        bd = d;
-        best = { r: r, c: c, t: t, d: d };
-      }
+  for (let i = 0; i < structs.length; i++) {
+    const s = structs[i];
+    if (s.t.kind !== 'building' && s.t.kind !== 'castle') continue;
+    const d = dist(x, y, s.c + 0.5, s.r + 0.5);
+    if (d < bd) {
+      bd = d;
+      best = { r: s.r, c: s.c, t: s.t, d: d };
     }
   }
   return best;
@@ -763,6 +919,8 @@ function damageTile(target) {
       t.type = null;
       t.active = false;
       t.hp = 0;
+      structsDirty = true;
+      miniTimer = 1;
       showMsg('چەتەکان بینایەکیان وێران کرد!');
       updateHud();
     }
@@ -771,27 +929,27 @@ function damageTile(target) {
 
 function update(dt) {
   playTime += dt;
+  if (structsDirty) rebuildStructs();
 
   for (let i = shots.length - 1; i >= 0; i--) {
     shots[i].life -= dt;
     if (shots[i].life <= 0) shots.splice(i, 1);
   }
 
-  for (let r = 0; r < ROWS; r++) {
-    for (let c = 0; c < COLS; c++) {
-      const t = tiles[r][c];
-      const isTower = t.kind === 'building' && t.type === 'tower';
-      const isCastle = t.kind === 'castle' && CFG.castleDmg > 0;
-      if (!isTower && !isCastle) continue;
-      t.cd -= dt;
-      if (t.cd > 0) continue;
-      const range = isTower ? CFG.towerRange : CFG.castleRange;
-      const e = nearestEnemy(c + 0.5, r + 0.5, range);
-      if (e) {
-        e.hp -= isTower ? CFG.towerDmg : CFG.castleDmg;
-        t.cd = 1;
-        shots.push({ x1: c + 0.5, y1: r + 0.5, x2: e.x, y2: e.y, life: 0.15 });
-      }
+  for (let i = 0; i < structs.length; i++) {
+    const s = structs[i];
+    const t = s.t;
+    const isTower = t.kind === 'building' && t.type === 'tower';
+    const isCastle = t.kind === 'castle' && CFG.castleDmg > 0;
+    if (!isTower && !isCastle) continue;
+    t.cd -= dt;
+    if (t.cd > 0) continue;
+    const range = isTower ? CFG.towerRange : CFG.castleRange;
+    const e = nearestEnemy(s.c + 0.5, s.r + 0.5, range);
+    if (e) {
+      e.hp -= isTower ? CFG.towerDmg : CFG.castleDmg;
+      t.cd = 1;
+      shots.push({ x1: s.c + 0.5, y1: s.r + 0.5, x2: e.x, y2: e.y, life: 0.15 });
     }
   }
 
@@ -900,6 +1058,8 @@ function clickTile(r, c) {
     t.type = null;
     t.active = false;
     t.hp = 0;
+    structsDirty = true;
+    miniTimer = 1;
     updateHud();
     saveGame();
     return;
@@ -937,11 +1097,20 @@ function clickTile(r, c) {
   t.hp = def.hp || CFG.buildingHp;
   t.maxHp = t.hp;
   t.cd = 0;
+  structsDirty = true;
+  miniTimer = 1;
   updateHud();
   saveGame();
 }
 
 let drag = null;
+let miniDrag = false;
+
+function canvasPoint(e) {
+  const rect = canvas.getBoundingClientRect();
+  const scale = canvas.width / rect.width;
+  return { x: (e.clientX - rect.left) * scale, y: (e.clientY - rect.top) * scale, scale: scale };
+}
 
 canvas.addEventListener('pointerdown', function (e) {
   e.preventDefault();
@@ -949,20 +1118,33 @@ canvas.addEventListener('pointerdown', function (e) {
     location.reload();
     return;
   }
-  if (drag) return;
+  if (drag || miniDrag) return;
+  const p = canvasPoint(e);
   canvas.setPointerCapture(e.pointerId);
+  if (inMinimap(p.x, p.y)) {
+    miniDrag = true;
+    drag = { id: e.pointerId, mini: true };
+    jumpMinimap(p.x, p.y);
+    return;
+  }
   drag = {
     id: e.pointerId,
     sx: e.clientX,
     sy: e.clientY,
     cx: cam.x,
     cy: cam.y,
-    moved: false
+    moved: false,
+    mini: false
   };
 });
 
 canvas.addEventListener('pointermove', function (e) {
   if (!drag || e.pointerId !== drag.id) return;
+  if (drag.mini) {
+    const p = canvasPoint(e);
+    jumpMinimap(p.x, p.y);
+    return;
+  }
   const dx = e.clientX - drag.sx;
   const dy = e.clientY - drag.sy;
   if (!drag.moved && Math.sqrt(dx * dx + dy * dy) > 8) {
@@ -979,47 +1161,25 @@ canvas.addEventListener('pointermove', function (e) {
 
 canvas.addEventListener('pointerup', function (e) {
   if (!drag || e.pointerId !== drag.id) return;
-  if (!drag.moved) {
-    const rect = canvas.getBoundingClientRect();
-    const scale = canvas.width / rect.width;
-    const wx = (e.clientX - rect.left) * scale + cam.x;
-    const wy = (e.clientY - rect.top) * scale + cam.y;
+  if (!drag.mini && !drag.moved) {
+    const p = canvasPoint(e);
+    const wx = p.x + cam.x;
+    const wy = p.y + cam.y;
     clickTile(Math.floor(wy / TILE), Math.floor(wx / TILE));
   }
   drag = null;
+  miniDrag = false;
 });
 
 canvas.addEventListener('pointercancel', function () {
   drag = null;
+  miniDrag = false;
 });
 
 document.addEventListener('visibilitychange', function () {
   if (document.hidden) saveGame();
 });
 window.addEventListener('pagehide', saveGame);
-
-function lerp(a, b, t) {
-  return a + (b - a) * t;
-}
-
-function rgb(a, b, t) {
-  return 'rgb(' + Math.round(lerp(a[0], b[0], t)) + ',' +
-    Math.round(lerp(a[1], b[1], t)) + ',' + Math.round(lerp(a[2], b[2], t)) + ')';
-}
-
-function rr(x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-
-function isWaterAt(r, c) {
-  return inBounds(r, c) && tiles[r][c].kind === 'water';
-}
 
 function drawEmoji(icon, x, y, size) {
   ctx.font = size + 'px sans-serif';
@@ -1034,6 +1194,30 @@ function drawHpBar(x, y, w, hp, maxHp, color) {
   ctx.fillRect(x, y, w, 4);
   ctx.fillStyle = color;
   ctx.fillRect(x, y, w * Math.max(0, hp) / maxHp, 4);
+}
+
+let animTime = 0;
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function rgb(a, b, t) {
+  return 'rgb(' + Math.round(lerp(a[0], b[0], t)) + ',' + Math.round(lerp(a[1], b[1], t)) + ',' + Math.round(lerp(a[2], b[2], t)) + ')';
+}
+
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function isWaterAt(r, c) {
+  return inBounds(r, c) && tiles[r][c].kind === 'water';
 }
 
 function drawGround(t, r, c, x, y) {
@@ -1287,6 +1471,8 @@ function draw() {
   ctx.fillStyle = vignette;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
+  drawMinimap();
+
   if (paused && !gameOver) {
     ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -1374,6 +1560,11 @@ function loop(now) {
       tick();
     }
   }
+  miniTimer += dt;
+  if (miniTimer > 0.5) {
+    renderMini();
+    miniTimer = 0;
+  }
   draw();
   requestAnimationFrame(loop);
 }
@@ -1381,8 +1572,11 @@ function loop(now) {
 buildMenu();
 if (loadGame()) {
   showMsg('یاری پاشەکەوتکراو بارکرا');
+} else {
+  newMap();
 }
 updateDiffLabel();
 centerCamera();
+rebuildStructs();
 tick();
 requestAnimationFrame(loop);
