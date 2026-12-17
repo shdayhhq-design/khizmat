@@ -1,10 +1,17 @@
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
+const hudEl = document.getElementById('hud');
 
 const COLS = 16;
 const ROWS = 16;
 const TILE = canvas.width / COLS;
 const CASTLE = { r: 8, c: 8 };
+
+const RES_ICON = { wood: '🌲', stone: '⛰', food: '🌾', gold: '💰' };
+const res = { wood: 50, stone: 20, food: 30, gold: 30 };
+let pop = 4;
+let cap = 4;
+let happy = 45;
 
 const tiles = [];
 for (let r = 0; r < ROWS; r++) {
@@ -61,4 +68,15 @@ function draw() {
   }
 }
 
+function updateHud() {
+  hudEl.innerHTML =
+    '<span>' + RES_ICON.wood + ' ' + Math.floor(res.wood) + '</span>' +
+    '<span>' + RES_ICON.stone + ' ' + Math.floor(res.stone) + '</span>' +
+    '<span>' + RES_ICON.food + ' ' + Math.floor(res.food) + '</span>' +
+    '<span>' + RES_ICON.gold + ' ' + Math.floor(res.gold) + '</span>' +
+    '<span>👥 ' + pop + '/' + cap + '</span>' +
+    '<span>😊 ' + happy + '%</span>';
+}
+
+updateHud();
 draw();
