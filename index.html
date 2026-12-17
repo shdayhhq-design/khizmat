@@ -21,6 +21,18 @@
       user-select: none;
       -webkit-user-select: none;
     }
+    .hud {
+      width: 100%;
+      max-width: 480px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 4px 10px;
+      padding: 8px 10px;
+      font-size: 15px;
+      font-weight: bold;
+      background: #10200f;
+    }
     canvas {
       width: 100%;
       max-width: 480px;
@@ -31,7 +43,8 @@
   </style>
 </head>
 <body>
+  <div class="hud" id="hud" dir="rtl"></div>
   <canvas id="game" width="480" height="480"></canvas>
-  <script src="game.js?v=1"></script>
+  <script src="game.js?v=2"></script>
 </body>
 </html>
