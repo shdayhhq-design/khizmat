@@ -14,8 +14,8 @@ const btnNew = document.getElementById('btnNew');
 const btnRes = document.getElementById('btnRes');
 const btnRaid = document.getElementById('btnRaid');
 
-const COLS = 1264;
-const ROWS = 1264;
+const COLS = 500;
+const ROWS = 500;
 const TILE = 32;
 const WORLD_W = COLS * TILE;
 const WORLD_H = ROWS * TILE;
