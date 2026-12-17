@@ -33,6 +33,23 @@
       font-weight: bold;
       background: #10200f;
     }
+    .controls {
+      width: 100%;
+      max-width: 480px;
+      display: flex;
+      gap: 6px;
+      padding: 6px 8px;
+      background: #162616;
+    }
+    .controls button {
+      flex: 1;
+      border: none;
+      border-radius: 8px;
+      background: #455a64;
+      color: #fff;
+      padding: 8px 4px;
+      font-size: 13px;
+    }
     canvas {
       width: 100%;
       max-width: 480px;
@@ -81,9 +98,14 @@
 </head>
 <body>
   <div class="hud" id="hud" dir="rtl"></div>
+  <div class="controls" dir="rtl">
+    <button id="btnPause">⏸ ڕاگرتن</button>
+    <button id="btnSpeed">⏩ ×١</button>
+    <button id="btnNew">🔄 یاری نوێ</button>
+  </div>
   <canvas id="game" width="480" height="480"></canvas>
   <div class="msg" id="msg" dir="rtl"></div>
   <div class="menu" id="menu" dir="rtl"></div>
-  <script src="game.js?v=6"></script>
+  <script src="game.js?v=7"></script>
 </body>
 </html>
