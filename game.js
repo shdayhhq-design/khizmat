@@ -10,6 +10,9 @@ const TILE = canvas.width / COLS;
 const CASTLE = { r: 8, c: 8 };
 const TICK_MS = 3000;
 const GOAL_POP = 40;
+const RAID_FIRST = 40;
+const RAID_EVERY = 30;
+const TOWER_RANGE = 3.5;
 
 const RES_ICON = { wood: '🌲', stone: '⛰', food: '🌾', gold: '💰' };
 const res = { wood: 50, stone: 20, food: 30, gold: 30 };
@@ -17,8 +20,17 @@ let pop = 4;
 let cap = 4;
 let happy = 45;
 let jobsUsed = 0;
+let availWorkers = 4;
 let starving = false;
 let won = false;
+let gameOver = false;
+let wave = 0;
+let raidIn = RAID_FIRST;
+let soldierCap = 0;
+
+const enemies = [];
+const soldiers = [];
+const shots = [];
 
 const BUILDINGS = {
   house: { icon: '🏠', name: 'خانوو', cost: { wood: 15, stone: 5 }, color: '#8d6e63' },
@@ -26,7 +38,9 @@ const BUILDINGS = {
   quarry: { icon: '⛏️', name: 'بەردکێش', cost: { wood: 15, gold: 10 }, color: '#78909c', producer: true },
   farm: { icon: '🌾', name: 'کێڵگە', cost: { wood: 20, gold: 10 }, color: '#c0a030', producer: true },
   teahouse: { icon: '☕', name: 'چایخانە', cost: { wood: 25, stone: 10, gold: 20 }, color: '#a1665a' },
-  garden: { icon: '🌷', name: 'باخچە', cost: { wood: 10, stone: 5, gold: 15 }, color: '#66bb6a' }
+  garden: { icon: '🌷', name: 'باخچە', cost: { wood: 10, stone: 5, gold: 15 }, color: '#66bb6a' },
+  barracks: { icon: '🏯', name: 'بارەگا', cost: { wood: 30, stone: 20, gold: 30 }, color: '#5c6bc0', hp: 20 },
+  tower: { icon: '🗼', name: 'تاوەر', cost: { wood: 20, stone: 25, gold: 20 }, color: '#8d8d8d', hp: 20 }
 };
 
 let selected = null;
@@ -38,19 +52,25 @@ for (let r = 0; r < ROWS; r++) {
   for (let c = 0; c < COLS; c++) {
     const nearCastle = Math.abs(r - CASTLE.r) <= 2 && Math.abs(c - CASTLE.c) <= 2;
     let kind = 'grass';
+    let hp = 0;
     if (r === CASTLE.r && c === CASTLE.c) {
       kind = 'castle';
+      hp = 40;
     } else if (!nearCastle) {
       const x = Math.random();
       if (x < 0.22) kind = 'tree';
       else if (x < 0.30) kind = 'rock';
     }
-    tiles[r][c] = { kind: kind, type: null, active: false };
+    tiles[r][c] = { kind: kind, type: null, active: false, hp: hp, maxHp: hp, cd: 0 };
   }
 }
 
 function inBounds(r, c) {
   return r >= 0 && c >= 0 && r < ROWS && c < COLS;
+}
+
+function dist(x1, y1, x2, y2) {
+  return Math.sqrt((x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2));
 }
 
 function countNear(r, c, kind, rad) {
@@ -97,7 +117,7 @@ function showMsg(text) {
   clearTimeout(msgTimer);
   msgTimer = setTimeout(function () {
     msgEl.textContent = '';
-  }, 2500);
+  }, 3000);
 }
 
 function buildMenu() {
@@ -131,11 +151,56 @@ function select(key) {
   }
 }
 
+function newSoldier(r, c) {
+  return {
+    x: c + 0.5,
+    y: r + 0.5,
+    hp: 10,
+    maxHp: 10,
+    cd: 0,
+    homeR: r,
+    homeC: c,
+    ox: (Math.random() - 0.5) * 0.6,
+    oy: (Math.random() - 0.5) * 0.6
+  };
+}
+
+function spawnRaid() {
+  wave++;
+  const n = Math.min(2 + wave, 12);
+  const hp = 6 + wave * 2;
+  for (let i = 0; i < n; i++) {
+    const side = Math.floor(Math.random() * 4);
+    let x = 0;
+    let y = 0;
+    if (side === 0) {
+      x = Math.random() * COLS;
+      y = 0.2;
+    } else if (side === 1) {
+      x = COLS - 0.2;
+      y = Math.random() * ROWS;
+    } else if (side === 2) {
+      x = Math.random() * COLS;
+      y = ROWS - 0.2;
+    } else {
+      x = 0.2;
+      y = Math.random() * ROWS;
+    }
+    enemies.push({ x: x, y: y, hp: hp, maxHp: hp, cd: 1 });
+  }
+  showMsg('⚠️ چەتەکان هێرشیان کرد! شەپۆلی ' + wave);
+}
+
 function tick() {
-  let workers = pop;
+  if (gameOver) return;
+
+  const barracks = [];
   let houses = 0;
   let teas = 0;
   let gardens = 0;
+
+  availWorkers = Math.max(0, pop - soldiers.length);
+  let workers = availWorkers;
 
   for (let r = 0; r < ROWS; r++) {
     for (let c = 0; c < COLS; c++) {
@@ -154,6 +219,11 @@ function tick() {
         gardens++;
         continue;
       }
+      if (t.type === 'barracks') {
+        barracks.push({ r: r, c: c });
+        continue;
+      }
+      if (t.type === 'tower') continue;
 
       if (workers <= 0) {
         t.active = false;
@@ -188,8 +258,17 @@ function tick() {
     }
   }
 
-  jobsUsed = pop - workers;
+  jobsUsed = availWorkers - workers;
   cap = 4 + houses * 4;
+  soldierCap = barracks.length * 5;
+
+  if (barracks.length > 0 && soldiers.length < soldierCap &&
+      res.gold >= 5 && res.food >= 2 && pop - soldiers.length >= 2) {
+    res.gold -= 5;
+    res.food -= 2;
+    const b = barracks[Math.floor(Math.random() * barracks.length)];
+    soldiers.push(newSoldier(b.r, b.c));
+  }
 
   res.food -= pop * 0.25;
   starving = false;
@@ -214,13 +293,182 @@ function tick() {
     pop = cap;
   }
 
+  while (soldiers.length > pop) {
+    soldiers.pop();
+  }
+
+  raidIn--;
+  if (raidIn === 5) {
+    showMsg('⚠️ چەتەکان لە ١٥ چرکەدا دێن!');
+  }
+  if (raidIn <= 0) {
+    spawnRaid();
+    raidIn = RAID_EVERY;
+  }
+
   if (!won && pop >= GOAL_POP) {
     won = true;
     showMsg('سەرکەوتی! شارەکەت گەیشتە ' + GOAL_POP + ' هاووڵاتی');
   }
 
   updateHud();
-  draw();
+}
+
+function nearestTarget(x, y) {
+  let best = null;
+  let bd = 1e9;
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = tiles[r][c];
+      if (t.kind !== 'building' && t.kind !== 'castle') continue;
+      const d = dist(x, y, c + 0.5, r + 0.5);
+      if (d < bd) {
+        bd = d;
+        best = { r: r, c: c, t: t, d: d };
+      }
+    }
+  }
+  return best;
+}
+
+function nearestEnemy(x, y, maxD) {
+  let best = null;
+  let bd = maxD;
+  for (let i = 0; i < enemies.length; i++) {
+    const d = dist(x, y, enemies[i].x, enemies[i].y);
+    if (d < bd) {
+      bd = d;
+      best = enemies[i];
+    }
+  }
+  return best;
+}
+
+function moveToward(u, tx, ty, speed, dt) {
+  const d = dist(u.x, u.y, tx, ty);
+  if (d < 0.001) return;
+  const step = Math.min(d, speed * dt);
+  u.x += (tx - u.x) / d * step;
+  u.y += (ty - u.y) / d * step;
+}
+
+function damageTile(target) {
+  const t = target.t;
+  t.hp -= 1;
+  if (t.hp <= 0) {
+    if (t.kind === 'castle') {
+      gameOver = true;
+      t.hp = 0;
+    } else {
+      t.kind = 'grass';
+      t.type = null;
+      t.active = false;
+      t.hp = 0;
+      showMsg('چەتەکان بینایەکیان وێران کرد!');
+      updateHud();
+    }
+  }
+}
+
+function update(dt) {
+  for (let i = shots.length - 1; i >= 0; i--) {
+    shots[i].life -= dt;
+    if (shots[i].life <= 0) shots.splice(i, 1);
+  }
+
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = tiles[r][c];
+      if (t.kind !== 'building' || t.type !== 'tower') continue;
+      t.cd -= dt;
+      if (t.cd > 0) continue;
+      const e = nearestEnemy(c + 0.5, r + 0.5, TOWER_RANGE);
+      if (e) {
+        e.hp -= 3;
+        t.cd = 1;
+        shots.push({ x1: c + 0.5, y1: r + 0.5, x2: e.x, y2: e.y, life: 0.15 });
+      }
+    }
+  }
+
+  for (let i = 0; i < enemies.length; i++) {
+    const e = enemies[i];
+    let foe = null;
+    let fd = 0.9;
+    for (let j = 0; j < soldiers.length; j++) {
+      const d = dist(e.x, e.y, soldiers[j].x, soldiers[j].y);
+      if (d < fd) {
+        fd = d;
+        foe = soldiers[j];
+      }
+    }
+    if (foe) {
+      e.cd -= dt;
+      if (e.cd <= 0) {
+        foe.hp -= 2;
+        e.cd = 1;
+      }
+      continue;
+    }
+    const target = nearestTarget(e.x, e.y);
+    if (!target) continue;
+    if (target.d < 0.75) {
+      e.cd -= dt;
+      if (e.cd <= 0) {
+        e.cd = 1;
+        damageTile(target);
+      }
+    } else {
+      moveToward(e, target.c + 0.5, target.r + 0.5, 0.9, dt);
+    }
+  }
+
+  for (let i = 0; i < soldiers.length; i++) {
+    const s = soldiers[i];
+    const e = nearestEnemy(s.x, s.y, 7);
+    if (e) {
+      const d = dist(s.x, s.y, e.x, e.y);
+      if (d > 0.8) {
+        moveToward(s, e.x, e.y, 1.6, dt);
+      } else {
+        s.cd -= dt;
+        if (s.cd <= 0) {
+          e.hp -= 3;
+          s.cd = 1;
+        }
+      }
+    } else {
+      let hr = s.homeR;
+      let hc = s.homeC;
+      const ht = tiles[hr][hc];
+      if (ht.kind !== 'building' || ht.type !== 'barracks') {
+        hr = CASTLE.r;
+        hc = CASTLE.c;
+        s.homeR = hr;
+        s.homeC = hc;
+      }
+      moveToward(s, hc + 0.5 + s.ox, hr + 0.5 + s.oy, 1.2, dt);
+      s.hp = Math.min(s.maxHp, s.hp + 0.5 * dt);
+    }
+  }
+
+  let changed = false;
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    if (enemies[i].hp <= 0) {
+      enemies.splice(i, 1);
+      res.gold += 3;
+      changed = true;
+    }
+  }
+  for (let i = soldiers.length - 1; i >= 0; i--) {
+    if (soldiers[i].hp <= 0) {
+      soldiers.splice(i, 1);
+      pop = Math.max(1, pop - 1);
+      showMsg('سەربازێکت کوژرا');
+      changed = true;
+    }
+  }
+  if (changed) updateHud();
 }
 
 function clickTile(r, c) {
@@ -244,8 +492,8 @@ function clickTile(r, c) {
     t.kind = 'grass';
     t.type = null;
     t.active = false;
+    t.hp = 0;
     updateHud();
-    draw();
     return;
   }
 
@@ -274,12 +522,18 @@ function clickTile(r, c) {
   t.kind = 'building';
   t.type = selected;
   t.active = false;
+  t.hp = def.hp || 10;
+  t.maxHp = t.hp;
+  t.cd = 0;
   updateHud();
-  draw();
 }
 
 canvas.addEventListener('pointerdown', function (e) {
   e.preventDefault();
+  if (gameOver) {
+    location.reload();
+    return;
+  }
   const rect = canvas.getBoundingClientRect();
   const c = Math.floor((e.clientX - rect.left) / rect.width * COLS);
   const r = Math.floor((e.clientY - rect.top) / rect.height * ROWS);
@@ -292,6 +546,13 @@ function drawEmoji(icon, x, y, size) {
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#fff';
   ctx.fillText(icon, x + TILE / 2, y + TILE / 2 + 1);
+}
+
+function drawHpBar(x, y, w, hp, maxHp, color) {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(x, y, w, 4);
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, w * Math.max(0, hp) / maxHp, 4);
 }
 
 function draw() {
@@ -319,6 +580,7 @@ function draw() {
         ctx.fillStyle = '#757575';
         ctx.fillRect(x + 1, y + 1, TILE - 2, TILE - 2);
         drawEmoji('🏰', x, y, TILE * 0.8);
+        if (t.hp < t.maxHp) drawHpBar(x + 2, y + 1, TILE - 4, t.hp, t.maxHp, '#ef5350');
       } else if (t.kind === 'building') {
         const def = BUILDINGS[t.type];
         ctx.fillStyle = def.color;
@@ -328,8 +590,42 @@ function draw() {
           ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
           ctx.fillRect(x + 1, y + 1, TILE - 2, TILE - 2);
         }
+        if (t.hp < t.maxHp) drawHpBar(x + 2, y + 1, TILE - 4, t.hp, t.maxHp, '#ef5350');
       }
     }
+  }
+
+  ctx.strokeStyle = '#ffeb3b';
+  ctx.lineWidth = 2;
+  for (let i = 0; i < shots.length; i++) {
+    ctx.beginPath();
+    ctx.moveTo(shots[i].x1 * TILE, shots[i].y1 * TILE);
+    ctx.lineTo(shots[i].x2 * TILE, shots[i].y2 * TILE);
+    ctx.stroke();
+  }
+
+  for (let i = 0; i < soldiers.length; i++) {
+    const s = soldiers[i];
+    drawEmoji('💂', s.x * TILE - TILE / 2, s.y * TILE - TILE / 2, TILE * 0.6);
+    if (s.hp < s.maxHp) drawHpBar(s.x * TILE - 10, s.y * TILE - 14, 20, s.hp, s.maxHp, '#66bb6a');
+  }
+
+  for (let i = 0; i < enemies.length; i++) {
+    const e = enemies[i];
+    drawEmoji('👺', e.x * TILE - TILE / 2, e.y * TILE - TILE / 2, TILE * 0.6);
+    drawHpBar(e.x * TILE - 10, e.y * TILE - 14, 20, e.hp, e.maxHp, '#ef5350');
+  }
+
+  if (gameOver) {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 28px sans-serif';
+    ctx.fillText('کۆشک ڕووخا! یاری تەواو بوو', canvas.width / 2, canvas.height / 2 - 14);
+    ctx.font = '18px sans-serif';
+    ctx.fillText('دەست لێ بدە بۆ دووبارە یاریکردن', canvas.width / 2, canvas.height / 2 + 22);
   }
 }
 
@@ -340,11 +636,22 @@ function updateHud() {
     '<span>' + RES_ICON.food + ' ' + Math.floor(res.food) + '</span>' +
     '<span>' + RES_ICON.gold + ' ' + Math.floor(res.gold) + '</span>' +
     '<span>👥 ' + pop + '/' + cap + '</span>' +
-    '<span>🛠 ' + jobsUsed + '/' + pop + '</span>' +
-    '<span>😊 ' + Math.floor(happy) + '%</span>';
+    '<span>🛠 ' + jobsUsed + '/' + availWorkers + '</span>' +
+    '<span>😊 ' + Math.floor(happy) + '%</span>' +
+    '<span>💂 ' + soldiers.length + '/' + soldierCap + '</span>' +
+    '<span>⚔️ ' + (raidIn * TICK_MS / 1000) + 'چ</span>';
+}
+
+let lastTime = performance.now();
+function loop(now) {
+  const dt = Math.min(0.1, (now - lastTime) / 1000);
+  lastTime = now;
+  if (!gameOver) update(dt);
+  draw();
+  requestAnimationFrame(loop);
 }
 
 buildMenu();
 updateHud();
-draw();
 setInterval(tick, TICK_MS);
+requestAnimationFrame(loop);
