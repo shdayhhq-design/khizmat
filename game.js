@@ -3,20 +3,24 @@ const ctx = canvas.getContext('2d');
 const hudEl = document.getElementById('hud');
 const msgEl = document.getElementById('msg');
 const menuEl = document.getElementById('menu');
+const btnHome = document.getElementById('btnHome');
 const btnPause = document.getElementById('btnPause');
 const btnSpeed = document.getElementById('btnSpeed');
 const btnNew = document.getElementById('btnNew');
 
-const COLS = 16;
-const ROWS = 16;
-const TILE = canvas.width / COLS;
-const CASTLE = { r: 8, c: 8 };
+const COLS = 32;
+const ROWS = 32;
+const TILE = 32;
+const WORLD_W = COLS * TILE;
+const WORLD_H = ROWS * TILE;
+const CASTLE = { r: 16, c: 16 };
 const TICK_MS = 3000;
 const GOAL_POP = 40;
 const RAID_FIRST = 40;
 const RAID_EVERY = 30;
 const TOWER_RANGE = 3.5;
-const SAVE_KEY = 'khizmat_save_v1';
+const SAVE_KEY = 'khizmat_save_v2';
+const SIDE_NAMES = ['باکوور', 'ڕۆژهەڵات', 'باشوور', 'ڕۆژاوا'];
 
 const RES_ICON = { wood: '🌲', stone: '⛰', food: '🌾', gold: '💰' };
 const res = { wood: 50, stone: 20, food: 30, gold: 30 };
@@ -34,6 +38,7 @@ let soldierCap = 0;
 let paused = false;
 let speedMul = 1;
 let tickAcc = 0;
+const cam = { x: 0, y: 0 };
 
 const enemies = [];
 const soldiers = [];
@@ -57,7 +62,7 @@ const tiles = [];
 for (let r = 0; r < ROWS; r++) {
   tiles[r] = [];
   for (let c = 0; c < COLS; c++) {
-    const nearCastle = Math.abs(r - CASTLE.r) <= 2 && Math.abs(c - CASTLE.c) <= 2;
+    const nearCastle = Math.abs(r - CASTLE.r) <= 3 && Math.abs(c - CASTLE.c) <= 3;
     let kind = 'grass';
     let hp = 0;
     if (r === CASTLE.r && c === CASTLE.c) {
@@ -65,18 +70,29 @@ for (let r = 0; r < ROWS; r++) {
       hp = 40;
     } else if (!nearCastle) {
       const x = Math.random();
-      if (x < 0.22) kind = 'tree';
-      else if (x < 0.30) kind = 'rock';
+      if (x < 0.20) kind = 'tree';
+      else if (x < 0.27) kind = 'rock';
     }
     tiles[r][c] = { kind: kind, type: null, active: false, hp: hp, maxHp: hp, cd: 0 };
   }
+}
+
+function clampCam() {
+  cam.x = Math.max(0, Math.min(WORLD_W - canvas.width, cam.x));
+  cam.y = Math.max(0, Math.min(WORLD_H - canvas.height, cam.y));
+}
+
+function centerCamera() {
+  cam.x = (CASTLE.c + 0.5) * TILE - canvas.width / 2;
+  cam.y = (CASTLE.r + 0.5) * TILE - canvas.height / 2;
+  clampCam();
 }
 
 function saveGame() {
   if (gameOver) return;
   try {
     const data = {
-      v: 1,
+      v: 2,
       res: res,
       pop: pop,
       happy: happy,
@@ -97,7 +113,9 @@ function loadGame() {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return false;
     const data = JSON.parse(raw);
-    if (!data || data.v !== 1 || data.tiles.length !== ROWS) return false;
+    if (!data || data.v !== 2 || data.tiles.length !== ROWS || data.tiles[0].length !== COLS) {
+      return false;
+    }
 
     Object.assign(res, data.res);
     pop = data.pop;
@@ -178,7 +196,7 @@ function showMsg(text) {
   clearTimeout(msgTimer);
   msgTimer = setTimeout(function () {
     msgEl.textContent = '';
-  }, 3000);
+  }, 3500);
 }
 
 function buildMenu() {
@@ -211,6 +229,8 @@ function select(key) {
     btn.classList.toggle('sel', btn.dataset.key === selected);
   }
 }
+
+btnHome.addEventListener('click', centerCamera);
 
 btnPause.addEventListener('click', function () {
   paused = !paused;
@@ -248,8 +268,8 @@ function spawnRaid() {
   wave++;
   const n = Math.min(2 + wave, 12);
   const hp = 6 + wave * 2;
+  const side = Math.floor(Math.random() * 4);
   for (let i = 0; i < n; i++) {
-    const side = Math.floor(Math.random() * 4);
     let x = 0;
     let y = 0;
     if (side === 0) {
@@ -267,7 +287,7 @@ function spawnRaid() {
     }
     enemies.push({ x: x, y: y, hp: hp, maxHp: hp, cd: 1 });
   }
-  showMsg('⚠️ چەتەکان هێرشیان کرد! شەپۆلی ' + wave);
+  showMsg('⚠️ شەپۆلی ' + wave + ': چەتەکان لە ' + SIDE_NAMES[side] + 'ەوە دێن!');
 }
 
 function tick() {
@@ -500,7 +520,7 @@ function update(dt) {
         damageTile(target);
       }
     } else {
-      moveToward(e, target.c + 0.5, target.r + 0.5, 0.9, dt);
+      moveToward(e, target.c + 0.5, target.r + 0.5, 1.1, dt);
     }
   }
 
@@ -611,16 +631,56 @@ function clickTile(r, c) {
   saveGame();
 }
 
+let drag = null;
+
 canvas.addEventListener('pointerdown', function (e) {
   e.preventDefault();
   if (gameOver) {
     location.reload();
     return;
   }
-  const rect = canvas.getBoundingClientRect();
-  const c = Math.floor((e.clientX - rect.left) / rect.width * COLS);
-  const r = Math.floor((e.clientY - rect.top) / rect.height * ROWS);
-  clickTile(r, c);
+  if (drag) return;
+  canvas.setPointerCapture(e.pointerId);
+  drag = {
+    id: e.pointerId,
+    sx: e.clientX,
+    sy: e.clientY,
+    cx: cam.x,
+    cy: cam.y,
+    moved: false
+  };
+});
+
+canvas.addEventListener('pointermove', function (e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  const dx = e.clientX - drag.sx;
+  const dy = e.clientY - drag.sy;
+  if (!drag.moved && Math.sqrt(dx * dx + dy * dy) > 8) {
+    drag.moved = true;
+  }
+  if (drag.moved) {
+    const rect = canvas.getBoundingClientRect();
+    const scale = canvas.width / rect.width;
+    cam.x = drag.cx - dx * scale;
+    cam.y = drag.cy - dy * scale;
+    clampCam();
+  }
+});
+
+canvas.addEventListener('pointerup', function (e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  if (!drag.moved) {
+    const rect = canvas.getBoundingClientRect();
+    const scale = canvas.width / rect.width;
+    const wx = (e.clientX - rect.left) * scale + cam.x;
+    const wy = (e.clientY - rect.top) * scale + cam.y;
+    clickTile(Math.floor(wy / TILE), Math.floor(wx / TILE));
+  }
+  drag = null;
+});
+
+canvas.addEventListener('pointercancel', function () {
+  drag = null;
 });
 
 document.addEventListener('visibilitychange', function () {
@@ -644,8 +704,19 @@ function drawHpBar(x, y, w, hp, maxHp, color) {
 }
 
 function draw() {
-  for (let r = 0; r < ROWS; r++) {
-    for (let c = 0; c < COLS; c++) {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.save();
+  ctx.translate(-Math.round(cam.x), -Math.round(cam.y));
+
+  const c0 = Math.max(0, Math.floor(cam.x / TILE));
+  const c1 = Math.min(COLS - 1, Math.floor((cam.x + canvas.width) / TILE));
+  const r0 = Math.max(0, Math.floor(cam.y / TILE));
+  const r1 = Math.min(ROWS - 1, Math.floor((cam.y + canvas.height) / TILE));
+
+  for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) {
       const t = tiles[r][c];
       const x = c * TILE;
       const y = r * TILE;
@@ -704,6 +775,8 @@ function draw() {
     drawHpBar(e.x * TILE - 10, e.y * TILE - 14, 20, e.hp, e.maxHp, '#ef5350');
   }
 
+  ctx.restore();
+
   if (paused && !gameOver) {
     ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -761,5 +834,6 @@ buildMenu();
 if (loadGame()) {
   showMsg('یاری پاشەکەوتکراو بارکرا');
 }
+centerCamera();
 tick();
 requestAnimationFrame(loop);
