@@ -8,18 +8,20 @@ const COLS = 16;
 const ROWS = 16;
 const TILE = canvas.width / COLS;
 const CASTLE = { r: 8, c: 8 };
+const TICK_MS = 3000;
 
 const RES_ICON = { wood: '🌲', stone: '⛰', food: '🌾', gold: '💰' };
 const res = { wood: 50, stone: 20, food: 30, gold: 30 };
 let pop = 4;
 let cap = 4;
 let happy = 45;
+let jobsUsed = 0;
 
 const BUILDINGS = {
   house: { icon: '🏠', name: 'خانوو', cost: { wood: 15, stone: 5 }, color: '#8d6e63' },
-  woodcutter: { icon: '🪓', name: 'دارتاش', cost: { wood: 10, gold: 5 }, color: '#6d4c41' },
-  quarry: { icon: '⛏️', name: 'بەردکێش', cost: { wood: 15, gold: 10 }, color: '#78909c' },
-  farm: { icon: '🌾', name: 'کێڵگە', cost: { wood: 20, gold: 10 }, color: '#c0a030' },
+  woodcutter: { icon: '🪓', name: 'دارتاش', cost: { wood: 10, gold: 5 }, color: '#6d4c41', producer: true },
+  quarry: { icon: '⛏️', name: 'بەردکێش', cost: { wood: 15, gold: 10 }, color: '#78909c', producer: true },
+  farm: { icon: '🌾', name: 'کێڵگە', cost: { wood: 20, gold: 10 }, color: '#c0a030', producer: true },
   teahouse: { icon: '☕', name: 'چایخانە', cost: { wood: 25, stone: 10, gold: 20 }, color: '#a1665a' },
   garden: { icon: '🌷', name: 'باخچە', cost: { wood: 10, stone: 5, gold: 15 }, color: '#66bb6a' }
 };
@@ -40,7 +42,7 @@ for (let r = 0; r < ROWS; r++) {
       if (x < 0.22) kind = 'tree';
       else if (x < 0.30) kind = 'rock';
     }
-    tiles[r][c] = { kind: kind, type: null };
+    tiles[r][c] = { kind: kind, type: null, active: false };
   }
 }
 
@@ -58,6 +60,21 @@ function countNear(r, c, kind, rad) {
     }
   }
   return n;
+}
+
+function removeNear(r, c, kind, rad) {
+  const list = [];
+  for (let dr = -rad; dr <= rad; dr++) {
+    for (let dc = -rad; dc <= rad; dc++) {
+      const rr = r + dr;
+      const cc = c + dc;
+      if (inBounds(rr, cc) && tiles[rr][cc].kind === kind) list.push(tiles[rr][cc]);
+    }
+  }
+  if (list.length > 0) {
+    const t = list[Math.floor(Math.random() * list.length)];
+    t.kind = 'grass';
+  }
 }
 
 function costText(cost) {
@@ -111,6 +128,54 @@ function select(key) {
   }
 }
 
+function tick() {
+  let workers = pop;
+
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = tiles[r][c];
+      if (t.kind !== 'building') continue;
+      const def = BUILDINGS[t.type];
+      if (!def.producer) continue;
+
+      if (workers <= 0) {
+        t.active = false;
+        continue;
+      }
+
+      if (t.type === 'woodcutter') {
+        const n = countNear(r, c, 'tree', 2);
+        if (n > 0) {
+          workers--;
+          t.active = true;
+          res.wood += Math.min(n, 3);
+          if (Math.random() < 0.25) removeNear(r, c, 'tree', 2);
+        } else {
+          t.active = false;
+        }
+      } else if (t.type === 'quarry') {
+        const n = countNear(r, c, 'rock', 2);
+        if (n > 0) {
+          workers--;
+          t.active = true;
+          res.stone += Math.min(n, 2);
+          if (Math.random() < 0.2) removeNear(r, c, 'rock', 2);
+        } else {
+          t.active = false;
+        }
+      } else if (t.type === 'farm') {
+        workers--;
+        t.active = true;
+        res.food += 4;
+      }
+    }
+  }
+
+  jobsUsed = pop - workers;
+  updateHud();
+  draw();
+}
+
 function clickTile(r, c) {
   if (!inBounds(r, c)) return;
   const t = tiles[r][c];
@@ -131,6 +196,7 @@ function clickTile(r, c) {
     });
     t.kind = 'grass';
     t.type = null;
+    t.active = false;
     updateHud();
     draw();
     return;
@@ -160,6 +226,7 @@ function clickTile(r, c) {
   });
   t.kind = 'building';
   t.type = selected;
+  t.active = false;
   updateHud();
   draw();
 }
@@ -210,6 +277,10 @@ function draw() {
         ctx.fillStyle = def.color;
         ctx.fillRect(x + 1, y + 1, TILE - 2, TILE - 2);
         drawEmoji(def.icon, x, y, TILE * 0.7);
+        if (def.producer && !t.active) {
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+          ctx.fillRect(x + 1, y + 1, TILE - 2, TILE - 2);
+        }
       }
     }
   }
@@ -222,9 +293,11 @@ function updateHud() {
     '<span>' + RES_ICON.food + ' ' + Math.floor(res.food) + '</span>' +
     '<span>' + RES_ICON.gold + ' ' + Math.floor(res.gold) + '</span>' +
     '<span>👥 ' + pop + '/' + cap + '</span>' +
+    '<span>🛠 ' + jobsUsed + '/' + pop + '</span>' +
     '<span>😊 ' + happy + '%</span>';
 }
 
 buildMenu();
 updateHud();
 draw();
+setInterval(tick, TICK_MS);
