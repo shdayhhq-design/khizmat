@@ -9,6 +9,7 @@ const ROWS = 16;
 const TILE = canvas.width / COLS;
 const CASTLE = { r: 8, c: 8 };
 const TICK_MS = 3000;
+const GOAL_POP = 40;
 
 const RES_ICON = { wood: '🌲', stone: '⛰', food: '🌾', gold: '💰' };
 const res = { wood: 50, stone: 20, food: 30, gold: 30 };
@@ -16,6 +17,8 @@ let pop = 4;
 let cap = 4;
 let happy = 45;
 let jobsUsed = 0;
+let starving = false;
+let won = false;
 
 const BUILDINGS = {
   house: { icon: '🏠', name: 'خانوو', cost: { wood: 15, stone: 5 }, color: '#8d6e63' },
@@ -130,13 +133,27 @@ function select(key) {
 
 function tick() {
   let workers = pop;
+  let houses = 0;
+  let teas = 0;
+  let gardens = 0;
 
   for (let r = 0; r < ROWS; r++) {
     for (let c = 0; c < COLS; c++) {
       const t = tiles[r][c];
       if (t.kind !== 'building') continue;
-      const def = BUILDINGS[t.type];
-      if (!def.producer) continue;
+
+      if (t.type === 'house') {
+        houses++;
+        continue;
+      }
+      if (t.type === 'teahouse') {
+        teas++;
+        continue;
+      }
+      if (t.type === 'garden') {
+        gardens++;
+        continue;
+      }
 
       if (workers <= 0) {
         t.active = false;
@@ -172,6 +189,36 @@ function tick() {
   }
 
   jobsUsed = pop - workers;
+  cap = 4 + houses * 4;
+
+  res.food -= pop * 0.25;
+  starving = false;
+  if (res.food < 0) {
+    res.food = 0;
+    starving = true;
+  }
+
+  happy = 45 + Math.min(teas, 3) * 15 + Math.min(gardens, 3) * 10 - (starving ? 30 : 0);
+  happy = Math.max(0, Math.min(100, happy));
+
+  res.gold += pop * 0.5 * (happy / 100);
+
+  if (starving) {
+    if (pop > 1 && Math.random() < 0.5) {
+      pop--;
+      showMsg('خەڵک برسین! کێڵگە زیاد بکە');
+    }
+  } else if (pop < cap && res.food >= 5 && happy >= 40) {
+    pop++;
+  } else if (pop > cap) {
+    pop = cap;
+  }
+
+  if (!won && pop >= GOAL_POP) {
+    won = true;
+    showMsg('سەرکەوتی! شارەکەت گەیشتە ' + GOAL_POP + ' هاووڵاتی');
+  }
+
   updateHud();
   draw();
 }
@@ -294,7 +341,7 @@ function updateHud() {
     '<span>' + RES_ICON.gold + ' ' + Math.floor(res.gold) + '</span>' +
     '<span>👥 ' + pop + '/' + cap + '</span>' +
     '<span>🛠 ' + jobsUsed + '/' + pop + '</span>' +
-    '<span>😊 ' + happy + '%</span>';
+    '<span>😊 ' + Math.floor(happy) + '%</span>';
 }
 
 buildMenu();
