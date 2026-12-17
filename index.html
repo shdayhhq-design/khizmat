@@ -40,11 +40,50 @@
       background: #000;
       touch-action: none;
     }
+    .msg {
+      min-height: 28px;
+      width: 100%;
+      max-width: 480px;
+      font-size: 14px;
+      color: #ffd54f;
+      padding: 5px 10px;
+      text-align: center;
+    }
+    .menu {
+      width: 100%;
+      max-width: 480px;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      padding: 4px 8px 24px;
+    }
+    .menu button {
+      border: 2px solid transparent;
+      border-radius: 10px;
+      background: #33472f;
+      color: #fff;
+      padding: 6px 2px;
+      font-size: 12px;
+      line-height: 1.35;
+    }
+    .menu button .ic {
+      font-size: 22px;
+      display: block;
+    }
+    .menu button.sel {
+      border-color: #ffd54f;
+      background: #4a6b3f;
+    }
+    .menu button.del {
+      background: #5d2f2f;
+    }
   </style>
 </head>
 <body>
   <div class="hud" id="hud" dir="rtl"></div>
   <canvas id="game" width="480" height="480"></canvas>
-  <script src="game.js?v=2"></script>
+  <div class="msg" id="msg" dir="rtl"></div>
+  <div class="menu" id="menu" dir="rtl"></div>
+  <script src="game.js?v=3"></script>
 </body>
 </html>
