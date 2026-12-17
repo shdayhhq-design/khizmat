@@ -25,7 +25,7 @@ const PER_MIN = 60000 / TICK_MS;
 const GOAL_POP = 40;
 const GOAL_WAVE = 12;
 const CLINIC_COVER = 12;
-const SAVE_KEY = 'khizmat_save_v2';
+const SAVE_KEY = 'khizmat_save_v3';
 const SIDE_NAMES = ['باکوور', 'ڕۆژهەڵات', 'باشوور', 'ڕۆژاوا'];
 
 const CFG = {
@@ -51,16 +51,16 @@ const CFG = {
   castleDmg: 3,
   castleRange: 3.5,
   buildingHp: 14,
-  enemySpeed: 0.9,
+  enemySpeed: 1.0,
   enemyHitBuilding: 1,
   enemyHitSoldier: 2,
   killReward: 3,
   epidemicChance: 0.04,
   epidemicCooldown: 20,
   raidBase: 1,
-  raidPerWave: 1.15,
+  raidPerWave: 1.25,
   hpBase: 5,
-  hpPerWave: 1.75,
+  hpPerWave: 1.85,
   maxEnemiesPerRaid: 20
 };
 
@@ -93,6 +93,7 @@ let playTime = 0;
 let paused = false;
 let speedMul = 1;
 let tickAcc = 0;
+let animTime = 0;
 const stats = { wood: 0, stone: 0, food: 0, gold: 0 };
 const cam = { x: 0, y: 0 };
 
@@ -117,23 +118,164 @@ let selected = null;
 let msgTimer = null;
 
 const tiles = [];
-for (let r = 0; r < ROWS; r++) {
-  tiles[r] = [];
-  for (let c = 0; c < COLS; c++) {
-    const nearCastle = Math.abs(r - CASTLE.r) <= 3 && Math.abs(c - CASTLE.c) <= 3;
-    let kind = 'grass';
-    let hp = 0;
-    if (r === CASTLE.r && c === CASTLE.c) {
-      kind = 'castle';
-      hp = CFG.castleHp;
-    } else if (!nearCastle) {
-      const x = Math.random();
-      if (x < 0.20) kind = 'tree';
-      else if (x < 0.27) kind = 'rock';
+
+function hash(r, c, k) {
+  let h = Math.imul(r + 11, 374761393) ^ Math.imul(c + 17, 668265263) ^ Math.imul(k + 5, 1274126177);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+function makeNoise(cells) {
+  const n = cells + 2;
+  const lat = [];
+  for (let i = 0; i < n * n; i++) lat.push(Math.random());
+  return function (x, y) {
+    const fx = x * cells;
+    const fy = y * cells;
+    const x0 = Math.floor(fx);
+    const y0 = Math.floor(fy);
+    let tx = fx - x0;
+    let ty = fy - y0;
+    tx = tx * tx * (3 - 2 * tx);
+    ty = ty * ty * (3 - 2 * ty);
+    const a = lat[y0 * n + x0];
+    const b = lat[y0 * n + x0 + 1];
+    const c = lat[(y0 + 1) * n + x0];
+    const d = lat[(y0 + 1) * n + x0 + 1];
+    return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
+  };
+}
+
+function fbm(n, x, y) {
+  return 0.55 * n[0](x, y) + 0.3 * n[1](x, y) + 0.15 * n[2](x, y);
+}
+
+function generateMap() {
+  let ok = false;
+  for (let attempt = 0; attempt < 10 && !ok; attempt++) {
+    const nh = [makeNoise(3), makeNoise(6), makeNoise(12)];
+    const nf = [makeNoise(4), makeNoise(8), makeNoise(16)];
+    const nr = [makeNoise(5), makeNoise(10), makeNoise(20)];
+    const nv = makeNoise(10);
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const phase = Math.random() * 6.28;
+    let water = 0;
+    let trees = 0;
+    let rocks = 0;
+
+    for (let r = 0; r < ROWS; r++) {
+      tiles[r] = [];
+      for (let c = 0; c < COLS; c++) {
+        const x = c / COLS;
+        const y = r / ROWS;
+        const d = Math.sqrt((r - CASTLE.r) * (r - CASTLE.r) + (c - CASTLE.c) * (c - CASTLE.c));
+        const h = fbm(nh, x, y) + Math.max(0, 1 - d / 10) * 0.6;
+        const rx = CASTLE.c + side * 10 + 3 * Math.sin(r * 0.28 + phase);
+        const rw = 0.8 + 0.5 * Math.sin(r * 0.5 + phase * 2);
+        const river = Math.abs(c + 0.5 - rx) < rw;
+        const isWater = h < 0.33 || river;
+        const t = { kind: 'grass', type: null, active: false, hp: 0, maxHp: 0, cd: 0, g: 'grass', v: nv(x, y) };
+        if (isWater) {
+          t.kind = 'water';
+          t.v = Math.min(1, Math.max(0, (0.33 - h) * 6 + (river ? 0.3 : 0)));
+          water++;
+        }
+        tiles[r][c] = t;
+      }
     }
-    tiles[r][c] = { kind: kind, type: null, active: false, hp: hp, maxHp: hp, cd: 0 };
+
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const t = tiles[r][c];
+        if (t.kind === 'water') continue;
+        let shore = false;
+        const nb = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+        for (let i = 0; i < 4; i++) {
+          const rr = r + nb[i][0];
+          const cc = c + nb[i][1];
+          if (inBounds(rr, cc) && tiles[rr][cc].kind === 'water') shore = true;
+        }
+        if (shore && hash(r, c, 9) < 0.85) t.g = 'sand';
+      }
+    }
+
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const t = tiles[r][c];
+        const dr = r - CASTLE.r;
+        const dc = c - CASTLE.c;
+        if (Math.abs(dr) <= 3 && Math.abs(dc) <= 3) {
+          if (t.kind === 'water') {
+            t.kind = 'grass';
+            t.g = 'grass';
+          }
+          if (Math.sqrt(dr * dr + dc * dc) <= 1.5 || dr === 0 || dc === 0) t.g = 'dirt';
+          continue;
+        }
+        if (t.kind !== 'grass' || t.g === 'sand') continue;
+        const x = c / COLS;
+        const y = r / ROWS;
+        const f = fbm(nf, x, y);
+        const k = fbm(nr, x, y);
+        if (k > 0.66 && Math.random() < 0.55) {
+          t.kind = 'rock';
+          rocks++;
+        } else if (f > 0.58 ? Math.random() < 0.72 : Math.random() < 0.03) {
+          t.kind = 'tree';
+          trees++;
+        }
+      }
+    }
+
+    const total = ROWS * COLS;
+    if (water / total >= 0.05 && water / total <= 0.24 &&
+        trees / total >= 0.13 && trees / total <= 0.26 &&
+        rocks / total >= 0.04 && rocks / total <= 0.11) {
+      ok = true;
+    }
+  }
+
+  tiles[CASTLE.r][CASTLE.c].kind = 'castle';
+  tiles[CASTLE.r][CASTLE.c].hp = CFG.castleHp;
+  tiles[CASTLE.r][CASTLE.c].maxHp = CFG.castleHp;
+
+  addBlob('tree', 6.5, 2.8, 0.8);
+  addBlob('rock', 7.5, 2.3, 0.9);
+}
+
+function addBlob(kind, distance, radius, prob) {
+  let best = null;
+  let bestWater = 1e9;
+  for (let i = 0; i < 16; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const cr = CASTLE.r + Math.sin(a) * distance;
+    const cc = CASTLE.c + Math.cos(a) * distance;
+    let w = 0;
+    for (let r = Math.floor(cr - radius); r <= Math.ceil(cr + radius); r++) {
+      for (let c = Math.floor(cc - radius); c <= Math.ceil(cc + radius); c++) {
+        if (inBounds(r, c) && tiles[r][c].kind === 'water') w++;
+      }
+    }
+    if (w < bestWater) {
+      bestWater = w;
+      best = { r: cr, c: cc };
+    }
+  }
+  for (let r = Math.floor(best.r - radius); r <= Math.ceil(best.r + radius); r++) {
+    for (let c = Math.floor(best.c - radius); c <= Math.ceil(best.c + radius); c++) {
+      if (!inBounds(r, c)) continue;
+      const d = Math.sqrt((r - best.r) * (r - best.r) + (c - best.c) * (c - best.c));
+      const t = tiles[r][c];
+      if (d <= radius && t.kind === 'grass' && t.g !== 'dirt' && Math.random() < prob) {
+        t.kind = kind;
+        t.g = 'grass';
+      }
+    }
   }
 }
+
+generateMap();
 
 function clampCam() {
   cam.x = Math.max(0, Math.min(WORLD_W - canvas.width, cam.x));
@@ -150,7 +292,7 @@ function saveGame() {
   if (gameOver) return;
   try {
     const data = {
-      v: 2,
+      v: 3,
       res: res,
       pop: pop,
       happy: happy,
@@ -174,7 +316,7 @@ function loadGame() {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return false;
     const data = JSON.parse(raw);
-    if (!data || data.v !== 2 || data.tiles.length !== ROWS || data.tiles[0].length !== COLS) {
+    if (!data || data.v !== 3 || data.tiles.length !== ROWS || data.tiles[0].length !== COLS) {
       return false;
     }
 
@@ -681,7 +823,10 @@ function update(dt) {
         damageTile(target);
       }
     } else {
-      moveToward(e, target.c + 0.5, target.r + 0.5, CFG.enemySpeed, dt);
+      const er = Math.min(ROWS - 1, Math.max(0, Math.floor(e.y)));
+      const ec = Math.min(COLS - 1, Math.max(0, Math.floor(e.x)));
+      const slow = tiles[er][ec].kind === 'water' ? 0.5 : 1;
+      moveToward(e, target.c + 0.5, target.r + 0.5, CFG.enemySpeed * slow, dt);
     }
   }
 
@@ -762,6 +907,10 @@ function clickTile(r, c) {
 
   const def = BUILDINGS[selected];
 
+  if (t.kind === 'water') {
+    showMsg('ناتوانیت لەسەر ئاو دروست بکەیت');
+    return;
+  }
   if (t.kind !== 'grass') {
     showMsg('ئەم شوێنە پڕە، گیا هەڵبژێرە');
     return;
@@ -849,6 +998,29 @@ document.addEventListener('visibilitychange', function () {
 });
 window.addEventListener('pagehide', saveGame);
 
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function rgb(a, b, t) {
+  return 'rgb(' + Math.round(lerp(a[0], b[0], t)) + ',' +
+    Math.round(lerp(a[1], b[1], t)) + ',' + Math.round(lerp(a[2], b[2], t)) + ')';
+}
+
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function isWaterAt(r, c) {
+  return inBounds(r, c) && tiles[r][c].kind === 'water';
+}
+
 function drawEmoji(icon, x, y, size) {
   ctx.font = size + 'px sans-serif';
   ctx.textAlign = 'center';
@@ -864,6 +1036,192 @@ function drawHpBar(x, y, w, hp, maxHp, color) {
   ctx.fillRect(x, y, w * Math.max(0, hp) / maxHp, 4);
 }
 
+function drawGround(t, r, c, x, y) {
+  const v = t.v === undefined ? 0.5 : t.v;
+
+  if (t.kind === 'water') {
+    ctx.fillStyle = rgb([84, 160, 222], [28, 84, 150], Math.min(1, v));
+    ctx.fillRect(x, y, TILE, TILE);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 2; i++) {
+      const ph = animTime * 0.7 + hash(r, c, 20 + i) * 6.28;
+      const yy = y + 6 + i * 14 + Math.sin(ph) * 2;
+      const ox = Math.cos(ph * 0.7) * 3;
+      ctx.beginPath();
+      ctx.moveTo(x + 4 + ox, yy);
+      ctx.quadraticCurveTo(x + TILE / 2 + ox, yy - 3, x + TILE - 4 + ox, yy);
+      ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    if (inBounds(r - 1, c) && !isWaterAt(r - 1, c)) ctx.fillRect(x, y, TILE, 3);
+    if (inBounds(r + 1, c) && !isWaterAt(r + 1, c)) ctx.fillRect(x, y + TILE - 3, TILE, 3);
+    if (inBounds(r, c - 1) && !isWaterAt(r, c - 1)) ctx.fillRect(x, y, 3, TILE);
+    if (inBounds(r, c + 1) && !isWaterAt(r, c + 1)) ctx.fillRect(x + TILE - 3, y, 3, TILE);
+    return;
+  }
+
+  if (t.g === 'sand') {
+    ctx.fillStyle = rgb([226, 208, 158], [206, 184, 128], hash(r, c, 1) * 0.6 + v * 0.4);
+  } else if (t.g === 'dirt') {
+    ctx.fillStyle = rgb([150, 118, 78], [128, 98, 62], hash(r, c, 1));
+  } else {
+    ctx.fillStyle = rgb([104, 170, 64], [70, 128, 44], Math.min(1, v * 0.7 + hash(r, c, 1) * 0.3));
+  }
+  ctx.fillRect(x, y, TILE, TILE);
+
+  if (t.g === 'grass') {
+    ctx.strokeStyle = 'rgba(40, 90, 30, 0.35)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 3; i++) {
+      const px = x + hash(r, c, 30 + i) * 28 + 2;
+      const py = y + hash(r, c, 40 + i) * 26 + 4;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px - 1.5, py - 4);
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + 1.5, py - 4);
+      ctx.stroke();
+    }
+    if (t.kind === 'grass' && hash(r, c, 7) > 0.93) {
+      const cols = ['#fff176', '#f48fb1', '#ffffff', '#ce93d8'];
+      ctx.fillStyle = cols[Math.floor(hash(r, c, 8) * 4)];
+      ctx.beginPath();
+      ctx.arc(x + 6 + hash(r, c, 50) * 20, y + 8 + hash(r, c, 51) * 18, 1.8, 0, 6.28);
+      ctx.fill();
+    }
+  } else {
+    ctx.fillStyle = t.g === 'sand' ? 'rgba(140, 110, 60, 0.35)' : 'rgba(70, 50, 30, 0.3)';
+    for (let i = 0; i < 4; i++) {
+      ctx.fillRect(x + hash(r, c, 60 + i) * 29, y + hash(r, c, 70 + i) * 29, 2, 2);
+    }
+  }
+}
+
+function drawTree(r, c, x, y) {
+  const h1 = hash(r, c, 1);
+  const h2 = hash(r, c, 2);
+  const h3 = hash(r, c, 3);
+  const cx = x + TILE / 2 + (h1 - 0.5) * 6;
+  const base = y + TILE * 0.82 + (h2 - 0.5) * 3;
+  const s = 0.8 + h3 * 0.45;
+  const sway = Math.sin(animTime * 1.2 + h1 * 6) * 1.2;
+
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+  ctx.beginPath();
+  ctx.ellipse(cx + 2, base, 9 * s, 3.5 * s, 0, 0, 6.28);
+  ctx.fill();
+
+  if (h2 > 0.5) {
+    ctx.fillStyle = '#5d4037';
+    ctx.fillRect(cx - 1.5, base - 5, 3, 6);
+    const cols = ['#2e7d32', '#388e3c', '#43a047'];
+    for (let i = 0; i < 3; i++) {
+      const w = (17 - i * 3.5) * s;
+      const top = base - 8 - (i + 1) * 7 * s;
+      const bottom = base - 4 - i * 7 * s;
+      ctx.fillStyle = cols[i];
+      ctx.beginPath();
+      ctx.moveTo(cx + sway * (i + 1) * 0.3, top);
+      ctx.lineTo(cx + w / 2, bottom);
+      ctx.lineTo(cx - w / 2, bottom);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else {
+    ctx.fillStyle = '#6d4c41';
+    ctx.fillRect(cx - 2, base - 9 * s, 4, 10 * s);
+    ctx.fillStyle = '#2e7d32';
+    ctx.beginPath();
+    ctx.arc(cx + sway * 0.5, base - 17 * s, 9 * s, 0, 6.28);
+    ctx.fill();
+    ctx.fillStyle = '#388e3c';
+    ctx.beginPath();
+    ctx.arc(cx - 5 * s + sway, base - 12 * s, 7 * s, 0, 6.28);
+    ctx.fill();
+    ctx.fillStyle = '#43a047';
+    ctx.beginPath();
+    ctx.arc(cx + 5 * s + sway, base - 12 * s, 7 * s, 0, 6.28);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(200, 255, 180, 0.25)';
+    ctx.beginPath();
+    ctx.arc(cx - 2 * s + sway * 0.5, base - 19 * s, 4 * s, 0, 6.28);
+    ctx.fill();
+  }
+}
+
+function rockPoly(cx, cy, rad, seed1, seed2) {
+  ctx.beginPath();
+  for (let i = 0; i < 7; i++) {
+    const a = i / 7 * 6.28;
+    const rr2 = rad * (0.75 + hash(seed1, seed2, 80 + i) * 0.4);
+    const px = cx + Math.cos(a) * rr2;
+    const py = cy + Math.sin(a) * rr2 * 0.75;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+}
+
+function drawRock(r, c, x, y) {
+  const cx = x + TILE / 2 + (hash(r, c, 4) - 0.5) * 4;
+  const cy = y + TILE * 0.62;
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+  ctx.beginPath();
+  ctx.ellipse(cx + 2, cy + 8, 13, 4, 0, 0, 6.28);
+  ctx.fill();
+  ctx.fillStyle = '#7b8a92';
+  rockPoly(cx, cy, 12, r, c);
+  ctx.fill();
+  ctx.fillStyle = '#a7b5bc';
+  rockPoly(cx - 2, cy - 3, 7, c, r);
+  ctx.fill();
+  if (hash(r, c, 5) > 0.45) {
+    ctx.fillStyle = '#68777f';
+    rockPoly(cx + 10, cy + 5, 5.5, r + 3, c + 1);
+    ctx.fill();
+  }
+}
+
+function drawBuilding(t, x, y) {
+  const def = BUILDINGS[t.type];
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+  rr(x + 3, y + 5, TILE - 4, TILE - 4, 6);
+  ctx.fill();
+  ctx.fillStyle = def.color;
+  rr(x + 1, y + 1, TILE - 4, TILE - 5, 6);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+  rr(x + 3, y + 3, TILE - 8, 8, 4);
+  ctx.fill();
+  drawEmoji(def.icon, x - 1, y - 1, TILE * 0.66);
+  if (def.producer && !t.active) {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+    rr(x + 1, y + 1, TILE - 4, TILE - 5, 6);
+    ctx.fill();
+  }
+  if (t.hp < t.maxHp) drawHpBar(x + 2, y + 1, TILE - 6, t.hp, t.maxHp, '#ef5350');
+}
+
+function drawCastle(t, x, y) {
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+  ctx.beginPath();
+  ctx.ellipse(x + TILE / 2 + 2, y + TILE - 3, 16, 6, 0, 0, 6.28);
+  ctx.fill();
+  drawEmoji('🏰', x, y - 6, TILE * 1.25);
+  if (t.hp < t.maxHp) drawHpBar(x + 2, y - 6, TILE - 4, t.hp, t.maxHp, '#ef5350');
+}
+
+const vignette = ctx.createRadialGradient(
+  canvas.width / 2, canvas.height / 2, canvas.width * 0.3,
+  canvas.width / 2, canvas.height / 2, canvas.width * 0.72
+);
+vignette.addColorStop(0, 'rgba(0, 0, 0, 0)');
+vignette.addColorStop(1, 'rgba(0, 0, 0, 0.28)');
+
 function draw() {
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -875,43 +1233,23 @@ function draw() {
   const c1 = Math.min(COLS - 1, Math.floor((cam.x + canvas.width) / TILE));
   const r0 = Math.max(0, Math.floor(cam.y / TILE));
   const r1 = Math.min(ROWS - 1, Math.floor((cam.y + canvas.height) / TILE));
+  const r2 = Math.min(ROWS - 1, r1 + 1);
 
   for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) {
+      drawGround(tiles[r][c], r, c, c * TILE, r * TILE);
+    }
+  }
+
+  for (let r = r0; r <= r2; r++) {
     for (let c = c0; c <= c1; c++) {
       const t = tiles[r][c];
       const x = c * TILE;
       const y = r * TILE;
-
-      ctx.fillStyle = (r + c) % 2 === 0 ? '#43a047' : '#3b9640';
-      ctx.fillRect(x, y, TILE, TILE);
-
-      if (t.kind === 'tree') {
-        drawEmoji('🌲', x, y, TILE * 0.8);
-      } else if (t.kind === 'rock') {
-        ctx.fillStyle = '#90a4ae';
-        ctx.beginPath();
-        ctx.ellipse(x + TILE / 2, y + TILE / 2 + 2, TILE * 0.36, TILE * 0.28, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#b0bec5';
-        ctx.beginPath();
-        ctx.ellipse(x + TILE / 2 - 3, y + TILE / 2, TILE * 0.16, TILE * 0.12, 0, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (t.kind === 'castle') {
-        ctx.fillStyle = '#757575';
-        ctx.fillRect(x + 1, y + 1, TILE - 2, TILE - 2);
-        drawEmoji('🏰', x, y, TILE * 0.8);
-        if (t.hp < t.maxHp) drawHpBar(x + 2, y + 1, TILE - 4, t.hp, t.maxHp, '#ef5350');
-      } else if (t.kind === 'building') {
-        const def = BUILDINGS[t.type];
-        ctx.fillStyle = def.color;
-        ctx.fillRect(x + 1, y + 1, TILE - 2, TILE - 2);
-        drawEmoji(def.icon, x, y, TILE * 0.7);
-        if (def.producer && !t.active) {
-          ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
-          ctx.fillRect(x + 1, y + 1, TILE - 2, TILE - 2);
-        }
-        if (t.hp < t.maxHp) drawHpBar(x + 2, y + 1, TILE - 4, t.hp, t.maxHp, '#ef5350');
-      }
+      if (t.kind === 'tree') drawTree(r, c, x, y);
+      else if (t.kind === 'rock') drawRock(r, c, x, y);
+      else if (t.kind === 'building') drawBuilding(t, x, y);
+      else if (t.kind === 'castle') drawCastle(t, x, y);
     }
   }
 
@@ -926,17 +1264,28 @@ function draw() {
 
   for (let i = 0; i < soldiers.length; i++) {
     const s = soldiers[i];
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+    ctx.beginPath();
+    ctx.ellipse(s.x * TILE, s.y * TILE + 8, 8, 3, 0, 0, 6.28);
+    ctx.fill();
     drawEmoji('💂', s.x * TILE - TILE / 2, s.y * TILE - TILE / 2, TILE * 0.6);
     if (s.hp < s.maxHp) drawHpBar(s.x * TILE - 10, s.y * TILE - 14, 20, s.hp, s.maxHp, '#66bb6a');
   }
 
   for (let i = 0; i < enemies.length; i++) {
     const e = enemies[i];
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+    ctx.beginPath();
+    ctx.ellipse(e.x * TILE, e.y * TILE + 8, 8, 3, 0, 0, 6.28);
+    ctx.fill();
     drawEmoji('👺', e.x * TILE - TILE / 2, e.y * TILE - TILE / 2, TILE * 0.6);
     drawHpBar(e.x * TILE - 10, e.y * TILE - 14, 20, e.hp, e.maxHp, '#ef5350');
   }
 
   ctx.restore();
+
+  ctx.fillStyle = vignette;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   if (paused && !gameOver) {
     ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
@@ -1015,6 +1364,7 @@ let lastTime = performance.now();
 function loop(now) {
   const dt = Math.min(0.1, (now - lastTime) / 1000);
   lastTime = now;
+  animTime = now / 1000;
   const eff = paused ? 0 : speedMul;
   if (!gameOver && eff > 0) {
     update(dt * eff);
