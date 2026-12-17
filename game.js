@@ -23,6 +23,7 @@ const CASTLE = { r: 16, c: 16 };
 const TICK_MS = 3000;
 const PER_MIN = 60000 / TICK_MS;
 const GOAL_POP = 40;
+const GOAL_WAVE = 12;
 const CLINIC_COVER = 12;
 const SAVE_KEY = 'khizmat_save_v2';
 const SIDE_NAMES = ['باکوور', 'ڕۆژهەڵات', 'باشوور', 'ڕۆژاوا'];
@@ -30,32 +31,43 @@ const SIDE_NAMES = ['باکوور', 'ڕۆژهەڵات', 'باشوور', 'ڕۆژ�
 const CFG = {
   baseCap: 4,
   houseCap: 4,
-  taxPerPerson: 0.5,
+  taxPerPerson: 0.15,
   foodPerPerson: 0.25,
   farmFood: 4,
   woodMax: 3,
   stoneMax: 2,
-  treeDepleteChance: 0.25,
-  rockDepleteChance: 0.2,
+  treeDepleteChance: 0.08,
+  rockDepleteChance: 0.06,
+  growthChance: 0.3,
   soldierGold: 5,
   soldierFood: 2,
+  soldierUpkeep: 0.4,
   soldierPerBarracks: 5,
   soldierDmg: 3,
   soldierSpeed: 1.6,
   towerDmg: 3,
   towerRange: 3.5,
-  enemySpeed: 1.1,
+  castleHp: 60,
+  castleDmg: 3,
+  castleRange: 3.5,
+  buildingHp: 14,
+  enemySpeed: 0.9,
   enemyHitBuilding: 1,
   enemyHitSoldier: 2,
   killReward: 3,
   epidemicChance: 0.04,
-  maxEnemiesPerRaid: 16
+  epidemicCooldown: 20,
+  raidBase: 1,
+  raidPerWave: 1.15,
+  hpBase: 5,
+  hpPerWave: 1.75,
+  maxEnemiesPerRaid: 20
 };
 
 const DIFFS = [
-  { name: 'ئاسان', first: 60, every: 40, count: 0.7, hp: 0.8 },
-  { name: 'ناوەند', first: 40, every: 30, count: 1, hp: 1 },
-  { name: 'قورس', first: 30, every: 22, count: 1.4, hp: 1.3 }
+  { name: 'ئاسان', first: 70, every: 40, count: 0.7, hp: 0.8 },
+  { name: 'ناوەند', first: 60, every: 35, count: 1, hp: 1 },
+  { name: 'قورس', first: 55, every: 32, count: 1.05, hp: 1 }
 ];
 
 const RES_ICON = { wood: '🌲', stone: '⛰', food: '🌾', gold: '💰' };
@@ -67,6 +79,7 @@ let jobsUsed = 0;
 let availWorkers = 4;
 let starving = false;
 let won = false;
+let wonWave = false;
 let gameOver = false;
 let wave = 0;
 let diff = 1;
@@ -75,6 +88,7 @@ let soldierCap = 0;
 let schools = 0;
 let clinics = 0;
 let towersCount = 0;
+let epiCd = 0;
 let playTime = 0;
 let paused = false;
 let speedMul = 1;
@@ -111,7 +125,7 @@ for (let r = 0; r < ROWS; r++) {
     let hp = 0;
     if (r === CASTLE.r && c === CASTLE.c) {
       kind = 'castle';
-      hp = 40;
+      hp = CFG.castleHp;
     } else if (!nearCastle) {
       const x = Math.random();
       if (x < 0.20) kind = 'tree';
@@ -141,6 +155,7 @@ function saveGame() {
       pop: pop,
       happy: happy,
       won: won,
+      wonWave: wonWave,
       wave: wave,
       raidIn: raidIn,
       diff: diff,
@@ -167,6 +182,7 @@ function loadGame() {
     pop = data.pop;
     happy = data.happy;
     won = data.won;
+    wonWave = data.wonWave === true;
     wave = data.wave;
     raidIn = data.raidIn;
     diff = data.diff !== undefined ? data.diff : 1;
@@ -342,8 +358,9 @@ function newSoldier(r, c) {
 
 function raidInfo(w) {
   const d = DIFFS[diff];
-  const n = Math.min(CFG.maxEnemiesPerRaid, Math.max(1, Math.round((2 + w) * d.count)));
-  const hp = Math.round((6 + w * 2) * d.hp);
+  const n = Math.min(CFG.maxEnemiesPerRaid,
+    Math.max(1, Math.round((CFG.raidBase + CFG.raidPerWave * w) * d.count)));
+  const hp = Math.round((CFG.hpBase + CFG.hpPerWave * w) * d.hp);
   return { n: n, hp: hp };
 }
 
@@ -497,27 +514,33 @@ function tick() {
   happy = Math.max(0, Math.min(100, happy));
 
   const taxIncome = pop * CFG.taxPerPerson * (happy / 100) * (1 + 0.25 * Math.min(schools, 2));
+  const upkeep = soldiers.length * CFG.soldierUpkeep;
   res.gold += taxIncome;
+  res.gold = Math.max(0, res.gold - upkeep);
 
   stats.wood = prodWood * PER_MIN;
   stats.stone = prodStone * PER_MIN;
   stats.food = (prodFood - eaten) * PER_MIN;
-  stats.gold = (taxIncome - soldierSpend) * PER_MIN;
+  stats.gold = (taxIncome - upkeep - soldierSpend) * PER_MIN;
 
   if (starving) {
     if (pop > 1 && Math.random() < 0.5) {
       pop--;
       showMsg('خەڵک برسین! کێڵگە زیاد بکە');
     }
-  } else if (pop < cap && res.food >= 5 && happy >= 40) {
+  } else if (pop < cap && res.food >= 5 && happy >= 40 &&
+             Math.random() < CFG.growthChance * happy / 100) {
     pop++;
   } else if (pop > cap) {
     pop = cap;
   }
 
-  if (pop >= 8 && pop > clinics * CLINIC_COVER && Math.random() < CFG.epidemicChance) {
+  if (epiCd > 0) epiCd--;
+  if (epiCd === 0 && pop >= 8 && pop > clinics * CLINIC_COVER &&
+      Math.random() < CFG.epidemicChance * (1 - Math.min(1, clinics * CLINIC_COVER / pop))) {
     const loss = Math.max(1, Math.floor(pop * 0.1));
     pop = Math.max(1, pop - loss);
+    epiCd = CFG.epidemicCooldown;
     showMsg('🤒 نەخۆشی بڵاو بووەوە و ' + loss + ' کەس مردن! نەخۆشخانە دروست بکە');
   }
 
@@ -536,7 +559,11 @@ function tick() {
 
   if (!won && pop >= GOAL_POP) {
     won = true;
-    showMsg('سەرکەوتی! شارەکەت گەیشتە ' + GOAL_POP + ' هاووڵاتی');
+    showMsg('🎉 شارەکەت گەیشتە ' + GOAL_POP + ' هاووڵاتی!');
+  }
+  if (!wonWave && wave >= GOAL_WAVE && enemies.length === 0) {
+    wonWave = true;
+    showMsg('🏆 سەرکەوتی! شەپۆلی ' + GOAL_WAVE + ' ت تێپەڕاند. دەتوانیت بەردەوام بیت.');
   }
 
   updateHud();
@@ -611,12 +638,15 @@ function update(dt) {
   for (let r = 0; r < ROWS; r++) {
     for (let c = 0; c < COLS; c++) {
       const t = tiles[r][c];
-      if (t.kind !== 'building' || t.type !== 'tower') continue;
+      const isTower = t.kind === 'building' && t.type === 'tower';
+      const isCastle = t.kind === 'castle' && CFG.castleDmg > 0;
+      if (!isTower && !isCastle) continue;
       t.cd -= dt;
       if (t.cd > 0) continue;
-      const e = nearestEnemy(c + 0.5, r + 0.5, CFG.towerRange);
+      const range = isTower ? CFG.towerRange : CFG.castleRange;
+      const e = nearestEnemy(c + 0.5, r + 0.5, range);
       if (e) {
-        e.hp -= CFG.towerDmg;
+        e.hp -= isTower ? CFG.towerDmg : CFG.castleDmg;
         t.cd = 1;
         shots.push({ x1: c + 0.5, y1: r + 0.5, x2: e.x, y2: e.y, life: 0.15 });
       }
@@ -755,7 +785,7 @@ function clickTile(r, c) {
   t.kind = 'building';
   t.type = selected;
   t.active = false;
-  t.hp = def.hp || 10;
+  t.hp = def.hp || CFG.buildingHp;
   t.maxHp = t.hp;
   t.cd = 0;
   updateHud();
@@ -954,7 +984,7 @@ function updateStats() {
   if (jobsUsed < availWorkers) warns.push('ℹ️ کرێکارێکی بێکار هەیە، بینای بەرهەمهێنەر زیاد بکە');
 
   let html =
-    '⏱ ' + formatTime(playTime) + ' | شەپۆل ' + wave + ' | ئاست: ' + DIFFS[diff].name + '<br>' +
+    '⏱ ' + formatTime(playTime) + ' | شەپۆل ' + wave + '/' + GOAL_WAVE + ' | ئاست: ' + DIFFS[diff].name + '<br>' +
     '🌲 ' + signed(stats.wood) + '/خولەک | ⛰ ' + signed(stats.stone) + '/خولەک<br>' +
     '🌾 خالس ' + signed(stats.food) + '/خولەک | 💰 ' + signed(stats.gold) + '/خولەک<br>' +
     '⚔️ هێرشی داهاتوو: ' + next.n + ' چەتە × ' + next.hp + ' ژیان (دوای ' + (raidIn * TICK_MS / 1000) + ' چرکە)<br>' +
