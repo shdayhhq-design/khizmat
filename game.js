@@ -3,6 +3,9 @@ const ctx = canvas.getContext('2d');
 const hudEl = document.getElementById('hud');
 const msgEl = document.getElementById('msg');
 const menuEl = document.getElementById('menu');
+const btnPause = document.getElementById('btnPause');
+const btnSpeed = document.getElementById('btnSpeed');
+const btnNew = document.getElementById('btnNew');
 
 const COLS = 16;
 const ROWS = 16;
@@ -13,6 +16,7 @@ const GOAL_POP = 40;
 const RAID_FIRST = 40;
 const RAID_EVERY = 30;
 const TOWER_RANGE = 3.5;
+const SAVE_KEY = 'khizmat_save_v1';
 
 const RES_ICON = { wood: '🌲', stone: '⛰', food: '🌾', gold: '💰' };
 const res = { wood: 50, stone: 20, food: 30, gold: 30 };
@@ -27,6 +31,9 @@ let gameOver = false;
 let wave = 0;
 let raidIn = RAID_FIRST;
 let soldierCap = 0;
+let paused = false;
+let speedMul = 1;
+let tickAcc = 0;
 
 const enemies = [];
 const soldiers = [];
@@ -62,6 +69,60 @@ for (let r = 0; r < ROWS; r++) {
       else if (x < 0.30) kind = 'rock';
     }
     tiles[r][c] = { kind: kind, type: null, active: false, hp: hp, maxHp: hp, cd: 0 };
+  }
+}
+
+function saveGame() {
+  if (gameOver) return;
+  try {
+    const data = {
+      v: 1,
+      res: res,
+      pop: pop,
+      happy: happy,
+      won: won,
+      wave: wave,
+      raidIn: raidIn,
+      tiles: tiles,
+      soldiers: soldiers,
+      enemies: enemies
+    };
+    localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+  } catch (err) {
+  }
+}
+
+function loadGame() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return false;
+    const data = JSON.parse(raw);
+    if (!data || data.v !== 1 || data.tiles.length !== ROWS) return false;
+
+    Object.assign(res, data.res);
+    pop = data.pop;
+    happy = data.happy;
+    won = data.won;
+    wave = data.wave;
+    raidIn = data.raidIn;
+
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        Object.assign(tiles[r][c], data.tiles[r][c]);
+      }
+    }
+
+    soldiers.length = 0;
+    data.soldiers.forEach(function (s) {
+      soldiers.push(s);
+    });
+    enemies.length = 0;
+    data.enemies.forEach(function (e) {
+      enemies.push(e);
+    });
+    return true;
+  } catch (err) {
+    return false;
   }
 }
 
@@ -150,6 +211,24 @@ function select(key) {
     btn.classList.toggle('sel', btn.dataset.key === selected);
   }
 }
+
+btnPause.addEventListener('click', function () {
+  paused = !paused;
+  btnPause.textContent = paused ? '▶ بەردەوامبوون' : '⏸ ڕاگرتن';
+});
+
+btnSpeed.addEventListener('click', function () {
+  speedMul = speedMul === 1 ? 2 : 1;
+  btnSpeed.textContent = speedMul === 1 ? '⏩ ×١' : '⏩ ×٢';
+});
+
+btnNew.addEventListener('click', function () {
+  if (confirm('یاری نوێ دەست پێ بکرێت؟ پاشەکەوتکراوەکە دەسڕێتەوە')) {
+    localStorage.removeItem(SAVE_KEY);
+    gameOver = true;
+    location.reload();
+  }
+});
 
 function newSoldier(r, c) {
   return {
@@ -312,6 +391,7 @@ function tick() {
   }
 
   updateHud();
+  saveGame();
 }
 
 function nearestTarget(x, y) {
@@ -359,6 +439,7 @@ function damageTile(target) {
     if (t.kind === 'castle') {
       gameOver = true;
       t.hp = 0;
+      localStorage.removeItem(SAVE_KEY);
     } else {
       t.kind = 'grass';
       t.type = null;
@@ -494,6 +575,7 @@ function clickTile(r, c) {
     t.active = false;
     t.hp = 0;
     updateHud();
+    saveGame();
     return;
   }
 
@@ -526,6 +608,7 @@ function clickTile(r, c) {
   t.maxHp = t.hp;
   t.cd = 0;
   updateHud();
+  saveGame();
 }
 
 canvas.addEventListener('pointerdown', function (e) {
@@ -539,6 +622,11 @@ canvas.addEventListener('pointerdown', function (e) {
   const r = Math.floor((e.clientY - rect.top) / rect.height * ROWS);
   clickTile(r, c);
 });
+
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) saveGame();
+});
+window.addEventListener('pagehide', saveGame);
 
 function drawEmoji(icon, x, y, size) {
   ctx.font = size + 'px sans-serif';
@@ -616,6 +704,16 @@ function draw() {
     drawHpBar(e.x * TILE - 10, e.y * TILE - 14, 20, e.hp, e.maxHp, '#ef5350');
   }
 
+  if (paused && !gameOver) {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 32px sans-serif';
+    ctx.fillText('⏸ ڕاگیراوە', canvas.width / 2, canvas.height / 2);
+  }
+
   if (gameOver) {
     ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -646,12 +744,22 @@ let lastTime = performance.now();
 function loop(now) {
   const dt = Math.min(0.1, (now - lastTime) / 1000);
   lastTime = now;
-  if (!gameOver) update(dt);
+  const eff = paused ? 0 : speedMul;
+  if (!gameOver && eff > 0) {
+    update(dt * eff);
+    tickAcc += dt * eff * 1000;
+    while (tickAcc >= TICK_MS) {
+      tickAcc -= TICK_MS;
+      tick();
+    }
+  }
   draw();
   requestAnimationFrame(loop);
 }
 
 buildMenu();
-updateHud();
-setInterval(tick, TICK_MS);
+if (loadGame()) {
+  showMsg('یاری پاشەکەوتکراو بارکرا');
+}
+tick();
 requestAnimationFrame(loop);
